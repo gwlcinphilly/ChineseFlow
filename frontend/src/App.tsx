@@ -7,15 +7,32 @@ import { ArticleUpload } from './components/ArticleUpload';
 import { CharacterLearning } from './components/CharacterLearning';
 import { WordLearning } from './components/WordLearning';
 import { Settings } from './components/Settings';
+import { UserProvider } from './contexts/UserContext';
 import { api } from './api';
 import type { Article } from './types';
+
+const ACTIVE_TAB_KEY = 'chineseflow_active_tab';
+
+type TabType = 'characters' | 'words' | 'read' | 'quiz' | 'progress' | 'upload' | 'settings';
 
 function App() {
   const [article, setArticle] = useState<Article | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'characters' | 'words' | 'read' | 'quiz' | 'progress' | 'upload' | 'settings'>('characters');
+  
+  // Load saved tab from localStorage or default to 'characters'
+  const [activeTab, setActiveTab] = useState<TabType>(() => {
+    const savedTab = localStorage.getItem(ACTIVE_TAB_KEY);
+    const validTabs: TabType[] = ['characters', 'words', 'read', 'quiz', 'progress', 'upload', 'settings'];
+    return (savedTab && validTabs.includes(savedTab as TabType)) ? (savedTab as TabType) : 'characters';
+  });
+  
   const [sessionStartTime] = useState(Date.now());
+  
+  // Save active tab to localStorage whenever it changes
+  useEffect(() => {
+    localStorage.setItem(ACTIVE_TAB_KEY, activeTab);
+  }, [activeTab]);
 
   useEffect(() => {
     loadArticle();
@@ -50,7 +67,7 @@ function App() {
 
   const handleArticleUploaded = () => {
     loadArticle();
-    setActiveTab('read');
+    setActiveTab('read' as TabType);
   };
 
   if (loading) {
@@ -111,46 +128,48 @@ function App() {
   ] as const;
 
   return (
-    <div className="min-h-screen bg-stone-50 dark:bg-stone-950 flex flex-col">
-      <Header />
+    <UserProvider>
+      <div className="min-h-screen bg-stone-50 dark:bg-stone-950 flex flex-col">
+        <Header />
 
-      {/* Navigation */}
-      <nav className="fixed top-14 left-0 right-0 z-40 bg-white/70 dark:bg-stone-900/70 backdrop-blur-md border-b border-stone-200 dark:border-stone-800">
-        <div className="max-w-5xl mx-auto px-4 py-3">
-          <div className="flex gap-1 overflow-x-auto scrollbar-hide">
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`nav-tab whitespace-nowrap ${activeTab === tab.id ? 'nav-tab-active' : ''}`}
-              >
-                {tab.label}
-              </button>
-            ))}
+        {/* Navigation */}
+        <nav className="fixed top-14 left-0 right-0 z-40 bg-white/70 dark:bg-stone-900/70 backdrop-blur-md border-b border-stone-200 dark:border-stone-800">
+          <div className="max-w-5xl mx-auto px-4 py-3">
+            <div className="flex gap-1 overflow-x-auto scrollbar-hide">
+              {tabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`nav-tab whitespace-nowrap ${activeTab === tab.id ? 'nav-tab-active' : ''}`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
-      </nav>
+        </nav>
 
-      {/* Main Content */}
-      <main className="flex-1 max-w-5xl mx-auto w-full px-4 pt-28 pb-8">
-        <div className="animate-fade-in">
-          {activeTab === 'characters' && <CharacterLearning />}
-          {activeTab === 'words' && <WordLearning />}
-          {activeTab === 'read' && <ArticleReader article={article} />}
-          {activeTab === 'upload' && <ArticleUpload onArticleUploaded={handleArticleUploaded} />}
-          {activeTab === 'quiz' && <Quiz article={article} />}
-          {activeTab === 'progress' && <ProgressTracker />}
-          {activeTab === 'settings' && <Settings />}
-        </div>
-      </main>
+        {/* Main Content */}
+        <main className="flex-1 max-w-5xl mx-auto w-full px-4 pt-28 pb-8">
+          <div className="animate-fade-in">
+            {activeTab === 'characters' && <CharacterLearning />}
+            {activeTab === 'words' && <WordLearning />}
+            {activeTab === 'read' && <ArticleReader article={article} />}
+            {activeTab === 'upload' && <ArticleUpload onArticleUploaded={handleArticleUploaded} />}
+            {activeTab === 'quiz' && <Quiz article={article} />}
+            {activeTab === 'progress' && <ProgressTracker />}
+            {activeTab === 'settings' && <Settings />}
+          </div>
+        </main>
 
-      {/* Footer */}
-      <footer className="py-6 border-t border-stone-200 dark:border-stone-800 bg-white/50 dark:bg-stone-900/50">
-        <div className="max-w-5xl mx-auto px-4 text-center text-sm text-stone-500">
-          ChineseFlow · 互动式中文学习平台
-        </div>
-      </footer>
-    </div>
+        {/* Footer */}
+        <footer className="py-6 border-t border-stone-200 dark:border-stone-800 bg-white/50 dark:bg-stone-900/50">
+          <div className="max-w-5xl mx-auto px-4 text-center text-sm text-stone-500">
+            ChineseFlow · 互动式中文学习平台
+          </div>
+        </footer>
+      </div>
+    </UserProvider>
   );
 }
 

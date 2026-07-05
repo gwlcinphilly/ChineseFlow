@@ -1,15 +1,22 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from '../api';
+import { useUser } from '../contexts/UserContext';
 import { CharacterDetailModal } from './CharacterDetailModal';
 import type { WordItem } from '../types';
+import { CheckCircle, Circle, Sparkles } from 'lucide-react';
 
 export function WordLearning() {
+  const { currentUser } = useUser();
   const [words, setWords] = useState<WordItem[]>([]);
   const [selectedWord, setSelectedWord] = useState<WordItem | null>(null);
   const [loading, setLoading] = useState(false);
   const [showAddInput, setShowAddInput] = useState(false);
   const [newWord, setNewWord] = useState('');
   const [newTranslation, setNewTranslation] = useState('');
+  
+  // Learned words tracking
+  const [learnedWordIds, setLearnedWordIds] = useState<Set<string>>(new Set());
+  const [isMarkingLearned, setIsMarkingLearned] = useState(false);
   
   // Character detail modal
   const [charModalOpen, setCharModalOpen] = useState(false);
@@ -19,7 +26,10 @@ export function WordLearning() {
 
   useEffect(() => {
     loadWords();
-  }, []);
+    if (currentUser) {
+      loadLearnedWords();
+    }
+  }, [currentUser]);
 
   const loadWords = async () => {
     try {
@@ -30,6 +40,17 @@ export function WordLearning() {
       console.error('Failed to load words:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadLearnedWords = async () => {
+    if (!currentUser) return;
+    try {
+      const learned = await api.getUserLearnedWords(currentUser.id);
+      const learnedSet = new Set(learned.map(w => w.word_text));
+      setLearnedWordIds(learnedSet);
+    } catch (err) {
+      console.error('Failed to load learned words:', err);
     }
   };
 
@@ -74,6 +95,36 @@ export function WordLearning() {
     }
   };
 
+  const handleToggleLearned = async () => {
+    if (!currentUser || !selectedWord || isMarkingLearned) return;
+    
+    setIsMarkingLearned(true);
+    try {
+      const isLearned = learnedWordIds.has(selectedWord.word);
+      await api.updateUserWordProgress(currentUser.id, {
+        word_text: selectedWord.word,
+        word_id: selectedWord.id,
+        is_learned: !isLearned,
+        proficiency: isLearned ? 0 : 100,
+      });
+      
+      // Update local state
+      setLearnedWordIds(prev => {
+        const newSet = new Set(prev);
+        if (isLearned) {
+          newSet.delete(selectedWord.word);
+        } else {
+          newSet.add(selectedWord.word);
+        }
+        return newSet;
+      });
+    } catch (err) {
+      console.error('Failed to toggle learned status:', err);
+    } finally {
+      setIsMarkingLearned(false);
+    }
+  };
+
   const handleSpeak = (text: string) => {
     if ('speechSynthesis' in window) {
       const utterance = new SpeechSynthesisUtterance(text);
@@ -82,6 +133,8 @@ export function WordLearning() {
       window.speechSynthesis.speak(utterance);
     }
   };
+
+  const isCurrentWordLearned = selectedWord && learnedWordIds.has(selectedWord.word);
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-[calc(100vh-180px)]">
@@ -93,8 +146,13 @@ export function WordLearning() {
             <div className="flex-1 overflow-y-auto pr-2">
               {/* Word Header */}
               <div className="flex items-start gap-6 mb-6">
-                <div className="char-display w-24 h-28 flex flex-col items-center justify-center text-stone-800 dark:text-stone-100 flex-shrink-0">
+                <div className={`char-display w-24 h-28 flex flex-col items-center justify-center text-stone-800 dark:text-stone-100 flex-shrink-0 ${
+                  isCurrentWordLearned ? 'bg-green-100 dark:bg-green-900/30 border-green-300' : ''
+                }`}>
                   <span className="text-5xl font-bold">{selectedWord.word}</span>
+                  {isCurrentWordLearned && (
+                    <CheckCircle className="w-6 h-6 text-green-500 mt-2" />
+                  )}
                 </div>
                 <div className="flex-1">
                   <div className="text-2xl font-medium text-amber-600 dark:text-amber-400 mb-2">
@@ -122,12 +180,40 @@ export function WordLearning() {
                     </div>
                   )}
                   
-                  <button 
-                    onClick={() => handleSpeak(selectedWord.word)}
-                    className="mt-3 btn btn-secondary text-sm"
-                  >
-                    🔊 朗读
-                  </button>
+                  <div className="flex items-center gap-3 mt-3">
+                    <button 
+                      onClick={() => handleSpeak(selectedWord.word)}
+                      className="btn btn-secondary text-sm"
+                    >
+                      🔊 朗读
+                    </button>
+                    
+                    {currentUser && (
+                      <button
+                        onClick={handleToggleLearned}
+                        disabled={isMarkingLearned}
+                        className={`btn text-sm flex items-center gap-2 ${
+                          isCurrentWordLearned
+                            ? 'bg-green-100 text-green-700 hover:bg-green-200 dark:bg-green-900/30 dark:text-green-400'
+                            : 'bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900/30 dark:text-blue-400'
+                        }`}
+                      >
+                        {isMarkingLearned ? (
+                          <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                        ) : isCurrentWordLearned ? (
+                          <>
+                            <CheckCircle className="w-4 h-4" />
+                            已学会
+                          </>
+                        ) : (
+                          <>
+                            <Circle className="w-4 h-4" />
+                            标记为已学会
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -185,6 +271,11 @@ export function WordLearning() {
             <div className="text-center text-stone-400">
               <div className="text-4xl mb-2">📚</div>
               <p>从右侧选择一个词语开始学习</p>
+              {currentUser && (
+                <p className="text-sm mt-2 text-stone-300">
+                  已学会 {learnedWordIds.size} 个词语
+                </p>
+              )}
             </div>
           </div>
         )}
@@ -206,6 +297,18 @@ export function WordLearning() {
               </button>
             </div>
           </div>
+          
+          {/* User Progress Summary */}
+          {currentUser && (
+            <div className="mb-4 p-3 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/20 dark:to-indigo-900/20 rounded-lg">
+              <div className="flex items-center gap-2 text-sm">
+                <Sparkles className="w-4 h-4 text-amber-500" />
+                <span className="text-gray-600 dark:text-gray-400">
+                  已学会: <span className="font-bold text-green-600">{learnedWordIds.size}</span> / {words.length}
+                </span>
+              </div>
+            </div>
+          )}
           
           {showAddInput && (
             <div className="space-y-2 mb-4">
@@ -250,34 +353,46 @@ export function WordLearning() {
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-2 overflow-y-auto" style={{ maxHeight: '500px' }}>
-              {words.map((word) => (
-                <button
-                  key={word.id}
-                  onClick={() => handleSelectWord(word)}
-                  className={`p-2 rounded-lg transition-all duration-200 text-center ${
-                    selectedWord?.id === word.id
-                      ? 'bg-amber-100 dark:bg-amber-900/30 border-2 border-amber-400'
-                      : 'bg-stone-50 dark:bg-stone-800 hover:bg-stone-100 dark:hover:bg-stone-700'
-                  }`}
-                >
-                  <span className={`font-bold text-base block truncate ${
-                    selectedWord?.id === word.id
-                      ? 'text-amber-800 dark:text-amber-200'
-                      : 'text-stone-800 dark:text-stone-100'
-                  }`}>
-                    {word.word}
-                  </span>
-                  {word.pinyin && (
-                    <span className={`text-xs block truncate ${
+              {words.map((word) => {
+                const isLearned = learnedWordIds.has(word.word);
+                return (
+                  <button
+                    key={word.id}
+                    onClick={() => handleSelectWord(word)}
+                    className={`p-2 rounded-lg transition-all duration-200 text-center relative ${
                       selectedWord?.id === word.id
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-stone-400'
+                        ? 'bg-amber-100 dark:bg-amber-900/30 border-2 border-amber-400'
+                        : isLearned
+                          ? 'bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800'
+                          : 'bg-stone-50 dark:bg-stone-800 hover:bg-stone-100 dark:hover:bg-stone-700'
+                    }`}
+                  >
+                    {isLearned && (
+                      <CheckCircle className="absolute top-1 right-1 w-3 h-3 text-green-500" />
+                    )}
+                    <span className={`font-bold text-base block truncate ${
+                      selectedWord?.id === word.id
+                        ? 'text-amber-800 dark:text-amber-200'
+                        : isLearned
+                          ? 'text-green-800 dark:text-green-200'
+                          : 'text-stone-800 dark:text-stone-100'
                     }`}>
-                      {word.pinyin}
+                      {word.word}
                     </span>
-                  )}
-                </button>
-              ))}
+                    {word.pinyin && (
+                      <span className={`text-xs block truncate ${
+                        selectedWord?.id === word.id
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : isLearned
+                            ? 'text-green-600 dark:text-green-400'
+                            : 'text-stone-400'
+                      }`}>
+                        {word.pinyin}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>

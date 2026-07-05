@@ -1,23 +1,25 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from '../api';
+import { useUser } from '../contexts/UserContext';
 import { WordDetailModal } from './WordDetailModal';
 import type { Character, CharacterListItem, AISettings } from '../types';
-
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api';
+import { Sparkles, Plus, Search, BookOpen, GraduationCap, Trash2 } from 'lucide-react';
 
 export function CharacterLearning() {
+  const { currentUser } = useUser();
   const [allCharacters, setAllCharacters] = useState<CharacterListItem[]>([]);
   const [learnedChars, setLearnedChars] = useState<any[]>([]);
+  const [userAddedChars, setUserAddedChars] = useState<number[]>([]);
   const [learnedSearch, setLearnedSearch] = useState('');
   const [selectedChar, setSelectedChar] = useState<Character | null>(null);
   const [isSelectedLearned, setIsSelectedLearned] = useState(false);
+  const [isUserAdded, setIsUserAdded] = useState(false);
   const [, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiSettings, setAiSettings] = useState<AISettings | null>(null);
   const [charWords, setCharWords] = useState<any[]>([]);
-  const [currentUserId, setCurrentUserId] = useState<number>(1);
   
   // Word detail modal states
   const [wordDetailOpen, setWordDetailOpen] = useState(false);
@@ -33,12 +35,16 @@ export function CharacterLearning() {
   const contentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const userId = parseInt(localStorage.getItem('currentUserId') || '1');
-    setCurrentUserId(userId);
     loadCharacters();
-    loadLearnedCharacters(userId);
     loadAISettings();
   }, []);
+
+  useEffect(() => {
+    if (currentUser) {
+      loadLearnedCharacters();
+      loadUserAddedCharacters();
+    }
+  }, [currentUser]);
 
   const loadAISettings = async () => {
     try {
@@ -62,10 +68,10 @@ export function CharacterLearning() {
     }
   };
 
-  const loadLearnedCharacters = async (userId: number) => {
+  const loadLearnedCharacters = async () => {
+    if (!currentUser) return;
     try {
-      const response = await fetch(`${API_BASE_URL}/users/${userId}/progress`);
-      const data = await response.json();
+      const data = await api.getUserCharacterProgress(currentUser.id);
       // Filter only learned characters
       const learned = data.filter((p: any) => p.is_learned);
       setLearnedChars(learned);
@@ -74,26 +80,126 @@ export function CharacterLearning() {
     }
   };
 
-  const handleAddCharacter = () => {
-    const char = prompt('请输入一个汉字:');
-    if (!char) return;
+  const loadUserAddedCharacters = async () => {
+    if (!currentUser) return;
+    try {
+      const data = await api.getUserAddedCharacters(currentUser.id);
+      setUserAddedChars(data.map((c: any) => c.id));
+    } catch (err) {
+      console.error('Failed to load user added characters:', err);
+    }
+  };
+
+  // Check if character is Simplified Chinese
+  const isSimplifiedChinese = (char: string): boolean => {
+    // CJK Unified Ideographs range for common Chinese characters
+    // This regex checks for CJK Unified Ideographs (including both Simplified and Traditional)
+    // For stricter Simplified Chinese check, we'd need a mapping table
+    // Here we just check if it's a valid Chinese character
+    return /[\u4e00-\u9fff]/.test(char);
+  };
+
+  // Check if character already exists in the database
+  const checkDuplicate = async (char: string): Promise<boolean> => {
+    try {
+      const result = await api.checkCharacterExists(char);
+      return result.exists;
+    } catch (err) {
+      console.error('Failed to check character:', err);
+      return false;
+    }
+  };
+
+  const handleAddCharacter = async () => {
+    const input = prompt('请输入一个汉字:');
     
-    const trimmed = char.trim()[0];
-    if (!/[\u4e00-\u9fff]/.test(trimmed)) {
-      alert('请输入有效的中文字符');
+    // Check if user cancelled or entered empty string
+    if (!input || input.trim() === '') {
       return;
     }
-
-    addCharacter(trimmed);
+    
+    const char = input.trim()[0];
+    
+    // Check if it's empty after trimming
+    if (!char) {
+      alert('输入不能为空');
+      return;
+    }
+    
+    // Check if it's a valid Chinese character (Simplified/Traditional)
+    if (!isSimplifiedChinese(char)) {
+      alert('请输入有效的中文字符（汉字）');
+      return;
+    }
+    
+    // Check for duplicates
+    const exists = await checkDuplicate(char);
+    if (exists) {
+      alert(`生字 "${char}" 已存在于字库中，无需重复添加`);
+      return;
+    }
+    
+    // Add the character
+    await addCharacter(char);
   };
 
   const addCharacter = async (char: string) => {
+    if (!currentUser) {
+      alert('请先选择用户');
+      return;
+    }
+    
     try {
       setLoading(true);
-      await api.addCharacter({ character: char, pinyin: '', meaning: '' });
+      const result = await api.addCharacter({ character: char, pinyin: '', meaning: '' });
+      
+      // Mark as added by user
+      if (result.id) {
+        await api.markCharacterAdded(currentUser.id, result.id);
+      }
+      
       await loadCharacters();
+      await loadUserAddedCharacters();
+      alert(`生字 "${char}" 添加成功！`);
     } catch (err) {
-      alert('添加生字失败');
+      alert('添加生字失败，请重试');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDeleteCharacter = async (charId: number, charText: string) => {
+    console.log('Delete called:', charId, charText);
+    if (!currentUser) {
+      alert('请先选择用户');
+      return;
+    }
+    
+    // Handle empty character text
+    const displayText = charText || '(空字符)';
+    
+    // Confirm deletion
+    const confirmed = window.confirm(`确定要删除生字 "${displayText}" 吗？\n\n注意：这将同时删除该生字的学习进度和相关词语。此操作不可恢复。`);
+    if (!confirmed) {
+      return;
+    }
+    
+    try {
+      setLoading(true);
+      console.log('Deleting character ID:', charId);
+      await api.deleteCharacter(charId);
+      
+      // If the deleted character was selected, clear selection
+      if (selectedChar?.id === charId) {
+        setSelectedChar(null);
+      }
+      
+      await loadCharacters();
+      await loadUserAddedCharacters();
+      alert(`生字 "${displayText}" 已删除`);
+    } catch (err: any) {
+      console.error('Delete error:', err);
+      alert('删除生字失败: ' + (err.message || '请重试'));
     } finally {
       setLoading(false);
     }
@@ -109,6 +215,10 @@ export function CharacterLearning() {
       const isLearned = learnedChars.some((lc: any) => lc.character_id === char.id);
       setIsSelectedLearned(isLearned);
       
+      // Check if this character was added by current user
+      const isAdded = userAddedChars.includes(char.id);
+      setIsUserAdded(isAdded);
+      
       // Load words for this character from words table
       const wordData = await api.getWordsByCharacter(char.id);
       setCharWords(wordData);
@@ -121,34 +231,22 @@ export function CharacterLearning() {
   };
 
   const handleToggleLearned = async () => {
-    if (!selectedChar) return;
+    if (!selectedChar || !currentUser) return;
+    
     try {
-      if (isSelectedLearned) {
-        // Relearn - mark as not learned
-        await fetch(`${API_BASE_URL}/users/${currentUserId}/progress`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            character_id: selectedChar.id,
-            is_learned: false
-          })
-        });
-        setIsSelectedLearned(false);
-      } else {
-        // Mark as learned
-        await fetch(`${API_BASE_URL}/users/${currentUserId}/progress`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            character_id: selectedChar.id,
-            is_learned: true
-          })
-        });
-        setIsSelectedLearned(true);
+      await api.updateUserCharacterProgress(currentUser.id, {
+        character_id: selectedChar.id,
+        is_learned: !isSelectedLearned,
+      });
+      
+      setIsSelectedLearned(!isSelectedLearned);
+      
+      if (!isSelectedLearned) {
         setSelectedChar(null);
       }
+      
       await loadCharacters();
-      await loadLearnedCharacters(currentUserId);
+      await loadLearnedCharacters();
     } catch (err) {
       console.error('Failed to toggle learned status:', err);
     }
@@ -247,18 +345,31 @@ export function CharacterLearning() {
         {/* Character List */}
         <div className="card flex-1 flex flex-col overflow-hidden">
           <div className="flex items-center justify-between mb-3">
-            <h3 className="section-title mb-0">生字表</h3>
+            <h3 className="section-title mb-0 flex items-center gap-2">
+              <BookOpen className="w-4 h-4" />
+              生字表
+            </h3>
             <div className="flex items-center gap-2">
               <span className="badge badge-secondary">{unlearnedCharacters.length} 个</span>
               <button 
                 onClick={handleAddCharacter}
-                className="w-7 h-7 rounded-full bg-amber-500 hover:bg-amber-600 text-white flex items-center justify-center text-lg"
-                title="添加生字"
+                disabled={!currentUser}
+                className="w-7 h-7 rounded-full bg-amber-500 hover:bg-amber-600 disabled:bg-gray-300 text-white flex items-center justify-center text-lg"
+                title={currentUser ? "添加生字" : "请先选择用户"}
               >
-                +
+                <Plus className="w-4 h-4" />
               </button>
             </div>
           </div>
+          
+          {/* User Progress Summary */}
+          {currentUser && (
+            <div className="mb-3 p-2 bg-gradient-to-r from-amber-50 to-orange-50 dark:from-amber-900/20 dark:to-orange-900/20 rounded-lg">
+              <div className="text-xs text-gray-600 dark:text-gray-400">
+                已学会: <span className="font-bold text-green-600">{learnedChars.length}</span> / {allCharacters.length}
+              </div>
+            </div>
+          )}
           
           {error && <p className="mb-2 text-sm text-red-500">{error}</p>}
           
@@ -268,19 +379,27 @@ export function CharacterLearning() {
             </div>
           ) : (
             <div className="grid grid-cols-5 gap-2 overflow-y-auto" style={{ maxHeight: '280px' }}>
-              {unlearnedCharacters.map((char) => (
-                <button
-                  key={char.id}
-                  onClick={() => handleSelectCharacter(char)}
-                  className={`aspect-square flex items-center justify-center text-xl font-bold rounded-lg transition-all ${
-                    selectedChar?.character === char.character
-                      ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border-2 border-amber-400'
-                      : 'bg-stone-50 dark:bg-stone-800 hover:bg-stone-100 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-300'
-                  }`}
-                >
-                  {char.character}
-                </button>
-              ))}
+              {unlearnedCharacters.map((char) => {
+                const isUserAddedChar = userAddedChars.includes(char.id);
+                return (
+                  <button
+                    key={char.id}
+                    onClick={() => handleSelectCharacter(char)}
+                    className={`aspect-square flex items-center justify-center text-xl font-bold rounded-lg transition-all relative ${
+                      selectedChar?.character === char.character
+                        ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border-2 border-amber-400'
+                        : isUserAddedChar
+                          ? 'bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
+                          : 'bg-stone-50 dark:bg-stone-800 hover:bg-stone-100 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-300'
+                    }`}
+                  >
+                    {char.character}
+                    {isUserAddedChar && (
+                      <div className="absolute -top-1 -right-1 w-2 h-2 bg-blue-500 rounded-full" title="你添加的生字" />
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -288,17 +407,23 @@ export function CharacterLearning() {
         {/* Learned Characters */}
         <div className="card flex-1 flex flex-col overflow-hidden">
           <div className="flex items-center justify-between mb-3">
-            <h3 className="section-title mb-0">认字表</h3>
+            <h3 className="section-title mb-0 flex items-center gap-2">
+              <GraduationCap className="w-4 h-4" />
+              认字表
+            </h3>
             <span className="badge badge-secondary">{learnedChars.length} 个</span>
           </div>
           
-          <input
-            type="text"
-            value={learnedSearch}
-            onChange={(e) => setLearnedSearch(e.target.value)}
-            placeholder="查找已学会的汉字..."
-            className="input mb-3 text-sm"
-          />
+          <div className="relative mb-3">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+            <input
+              type="text"
+              value={learnedSearch}
+              onChange={(e) => setLearnedSearch(e.target.value)}
+              placeholder="查找已学会的汉字..."
+              className="input text-sm pl-9"
+            />
+          </div>
           
           {learnedChars.length === 0 ? (
             <div className="text-center py-4 text-stone-400">
@@ -322,7 +447,7 @@ export function CharacterLearning() {
                   })}
                   className={`aspect-square flex items-center justify-center text-xl font-bold rounded-lg transition-all ${
                     selectedChar?.character === item.character
-                      ? 'bg-green-200 dark:bg-green-800 text-green-800 dark:text-green-200 border-2 border-green-500'
+                      ? 'bg-green-200 dark:bg-green-800 text-green-700 dark:text-green-200 border-2 border-green-500'
                       : 'bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-300 hover:bg-green-100'
                   }`}
                 >
@@ -342,10 +467,30 @@ export function CharacterLearning() {
             <div className="flex flex-wrap gap-2 pb-4 border-b border-stone-200 dark:border-stone-700 shrink-0">
               <button 
                 onClick={handleToggleLearned} 
+                disabled={!currentUser}
                 className={`btn ${isSelectedLearned ? 'btn-secondary' : 'btn-primary'}`}
               >
                 {isSelectedLearned ? '↺ 再学学' : '✓ 学会了'}
               </button>
+              
+              {/* Delete button - available for all characters */}
+              {currentUser && (
+                <button
+                  onClick={() => handleDeleteCharacter(selectedChar.id, selectedChar.character)}
+                  className="btn bg-red-100 text-red-700 hover:bg-red-200 dark:bg-red-900/30 dark:text-red-300 dark:hover:bg-red-900/50 flex items-center gap-1"
+                  title="删除生字"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  删除
+                </button>
+              )}
+              
+              {isUserAdded && (
+                <span className="px-3 py-1.5 bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 rounded-lg text-sm flex items-center gap-1">
+                  <Sparkles className="w-4 h-4" />
+                  你添加的生字
+                </span>
+              )}
               
               {/* AI Operation Buttons Group */}
               <div className="flex gap-2 ml-auto">
@@ -368,7 +513,9 @@ export function CharacterLearning() {
             <div className="flex-1 overflow-y-auto mt-4 pr-2">
               {/* Character Header */}
               <div className="flex items-start gap-4 mb-6">
-                <div className="char-display w-20 h-24 flex items-center justify-center text-5xl font-bold text-stone-800 dark:text-stone-100 flex-shrink-0">
+                <div className={`char-display w-20 h-24 flex items-center justify-center text-5xl font-bold text-stone-800 dark:text-stone-100 flex-shrink-0 ${
+                  isSelectedLearned ? 'bg-green-100 dark:bg-green-900/30 border-green-300' : ''
+                }`}>
                   {selectedChar.character}
                 </div>
                 <div className="flex-1 min-w-0">
@@ -550,6 +697,11 @@ export function CharacterLearning() {
             <div className="text-center text-stone-400">
               <div className="text-4xl mb-2">📚</div>
               <p>从左侧选择一个生字开始学习</p>
+              {currentUser && (
+                <p className="text-sm mt-2 text-stone-300">
+                  已学会 {learnedChars.length} / {allCharacters.length} 个生字
+                </p>
+              )}
             </div>
           </div>
         )}

@@ -1,5 +1,6 @@
 # Docker Compose for Local Development
 # Uses Neon PostgreSQL database for all environments
+# DATABASE_URL is read from a repo-root .env file (not committed, see .env.example)
 
 version: '3.8'
 
@@ -11,7 +12,7 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - DATABASE_URL=postgresql://neondb_owner:REDACTED@ep-purple-fire-airnrw5w-pooler.c-4.us-east-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+      - DATABASE_URL=${DATABASE_URL}
       - CORS_ORIGINS=http://localhost:5173,http://localhost:3000
       - PYTHONUNBUFFERED=1
     volumes:

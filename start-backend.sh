@@ -5,8 +5,15 @@ echo "🗄️  Using Neon PostgreSQL database"
 
 cd backend
 
-# Set Neon PostgreSQL database URL for all environments
-export DATABASE_URL="postgresql://neondb_owner:REDACTED@ep-purple-fire-airnrw5w-pooler.c-4.us-east-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+# Load DATABASE_URL from repo-root .env (not committed, see .env.example)
+if [ -f "../.env" ]; then
+    export $(grep -v '^#' ../.env | xargs)
+fi
+
+if [ -z "$DATABASE_URL" ]; then
+    echo "❌ DATABASE_URL is not set. Copy .env.example to .env and fill in your database URL."
+    exit 1
+fi
 
 # Check if virtual environment exists
 if [ ! -d "venv" ]; then

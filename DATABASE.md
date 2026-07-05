@@ -7,8 +7,10 @@ ChineseFlow uses **Neon PostgreSQL** as the primary database for all environment
 All environments (local, mirror, production) use the same Neon PostgreSQL database:
 
 ```
-postgresql://neondb_owner:REDACTED@ep-purple-fire-airnrw5w-pooler.c-4.us-east-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+postgresql://user:password@host/dbname?sslmode=require&channel_binding=require
 ```
+
+The real connection string lives in a repo-root `.env` file (gitignored, never committed) — see `.env.example` for the format.
 
 ## Environments
 
@@ -28,7 +30,7 @@ docker-compose up
 **Manual:**
 ```bash
 cd backend
-export DATABASE_URL="postgresql://neondb_owner:REDACTED@ep-purple-fire-airnrw5w-pooler.c-4.us-east-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+export DATABASE_URL="postgresql://user:password@host/dbname?sslmode=require&channel_binding=require"
 python main.py
 ```
 
@@ -49,7 +51,7 @@ The deployment script configures `DATABASE_URL` in docker-compose.yml.
 
 Set environment variable in Render Dashboard:
 ```
-DATABASE_URL=postgresql://neondb_owner:REDACTED@ep-purple-fire-airnrw5w-pooler.c-4.us-east-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+DATABASE_URL=postgresql://user:password@host/dbname?sslmode=require&channel_binding=require
 ```
 
 ## Legacy SQLite Support

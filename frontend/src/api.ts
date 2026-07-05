@@ -1,7 +1,9 @@
 import type { 
   Article, ProgressSession, Word, 
   Character, CharacterListItem, LearningStats,
-  AISettings, AIGenerateResponse, WordItem
+  AISettings, AIGenerateResponse, WordItem,
+  User, UserWordProgress, LearnedWord, ReadingHistory, 
+  ReadingWord, ReadingStats, UserAddedCharacter, UserStats
 } from './types';
 
 // Use environment variable for API URL, fallback to localhost for development
@@ -81,6 +83,20 @@ export const api = {
       body: JSON.stringify({ proficiency }),
     });
     if (!response.ok) throw new Error('Failed to update character progress');
+  },
+
+  async deleteCharacter(characterId: number): Promise<{ message: string }> {
+    const response = await fetch(`${API_BASE_URL}/characters/${characterId}`, {
+      method: 'DELETE',
+    });
+    if (!response.ok) throw new Error('Failed to delete character');
+    return response.json();
+  },
+
+  async checkCharacterExists(character: string): Promise<{ character: string; exists: boolean }> {
+    const response = await fetch(`${API_BASE_URL}/characters/check/${encodeURIComponent(character)}`);
+    if (!response.ok) throw new Error('Failed to check character');
+    return response.json();
   },
 
   // ==================== Stats API ====================
@@ -214,6 +230,171 @@ export const api = {
       method: 'POST',
     });
     if (!response.ok) throw new Error('Failed to generate word content');
+    return response.json();
+  },
+
+  // ==================== User Management APIs ====================
+  async getUsers(): Promise<User[]> {
+    const response = await fetch(`${API_BASE_URL}/users`);
+    if (!response.ok) throw new Error('Failed to fetch users');
+    return response.json();
+  },
+
+  async createUser(user: { username: string; display_name?: string; avatar?: string }): Promise<{ id: number; message: string }> {
+    const response = await fetch(`${API_BASE_URL}/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(user),
+    });
+    if (!response.ok) throw new Error('Failed to create user');
+    return response.json();
+  },
+
+  async getUser(userId: number): Promise<User> {
+    const response = await fetch(`${API_BASE_URL}/users/${userId}`);
+    if (!response.ok) throw new Error('Failed to fetch user');
+    return response.json();
+  },
+
+  async updateUser(userId: number, updates: { display_name?: string; avatar?: string }): Promise<{ message: string }> {
+    const response = await fetch(`${API_BASE_URL}/users/${userId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updates),
+    });
+    if (!response.ok) throw new Error('Failed to update user');
+    return response.json();
+  },
+
+  async deleteUser(userId: number): Promise<{ message: string }> {
+    const response = await fetch(`${API_BASE_URL}/users/${userId}`, {
+      method: 'DELETE',
+    });
+    if (!response.ok) throw new Error('Failed to delete user');
+    return response.json();
+  },
+
+  // ==================== User Word Progress APIs ====================
+  async getUserWordProgress(userId: number): Promise<UserWordProgress[]> {
+    const response = await fetch(`${API_BASE_URL}/users/${userId}/words/progress`);
+    if (!response.ok) throw new Error('Failed to fetch word progress');
+    return response.json();
+  },
+
+  async getUserLearnedWords(userId: number): Promise<LearnedWord[]> {
+    const response = await fetch(`${API_BASE_URL}/users/${userId}/words/learned`);
+    if (!response.ok) throw new Error('Failed to fetch learned words');
+    return response.json();
+  },
+
+  async updateUserWordProgress(
+    userId: number, 
+    data: { word_text: string; word_id?: number; is_learned: boolean; proficiency?: number }
+  ): Promise<{ message: string }> {
+    const response = await fetch(`${API_BASE_URL}/users/${userId}/words/progress`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    if (!response.ok) throw new Error('Failed to update word progress');
+    return response.json();
+  },
+
+  async isWordLearned(userId: number, wordText: string): Promise<{ word: string; is_learned: boolean }> {
+    const response = await fetch(`${API_BASE_URL}/users/${userId}/words/${encodeURIComponent(wordText)}/learned`);
+    if (!response.ok) throw new Error('Failed to check word learned status');
+    return response.json();
+  },
+
+  // ==================== User Reading History APIs ====================
+  async addReadingHistory(
+    userId: number,
+    data: {
+      article_title?: string;
+      sentence_id?: number;
+      sentence_chinese?: string;
+      duration_seconds?: number;
+      words_encountered?: number;
+      words?: string[];
+    }
+  ): Promise<{ id: number; message: string }> {
+    const response = await fetch(`${API_BASE_URL}/users/${userId}/reading`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    if (!response.ok) throw new Error('Failed to add reading history');
+    return response.json();
+  },
+
+  async getUserReadingHistory(userId: number, limit?: number): Promise<ReadingHistory[]> {
+    const url = limit 
+      ? `${API_BASE_URL}/users/${userId}/reading?limit=${limit}`
+      : `${API_BASE_URL}/users/${userId}/reading`;
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('Failed to fetch reading history');
+    return response.json();
+  },
+
+  async getUserReadingWords(userId: number, limit?: number): Promise<ReadingWord[]> {
+    const url = limit 
+      ? `${API_BASE_URL}/users/${userId}/reading/words?limit=${limit}`
+      : `${API_BASE_URL}/users/${userId}/reading/words`;
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('Failed to fetch reading words');
+    return response.json();
+  },
+
+  async getUserReadingStats(userId: number): Promise<ReadingStats> {
+    const response = await fetch(`${API_BASE_URL}/users/${userId}/reading/stats`);
+    if (!response.ok) throw new Error('Failed to fetch reading stats');
+    return response.json();
+  },
+
+  // ==================== User Added Characters APIs ====================
+  async markCharacterAdded(userId: number, characterId: number): Promise<{ message: string }> {
+    const response = await fetch(`${API_BASE_URL}/users/${userId}/characters/${characterId}/added`, {
+      method: 'POST',
+    });
+    if (!response.ok) throw new Error('Failed to mark character as added');
+    return response.json();
+  },
+
+  async getUserAddedCharacters(userId: number): Promise<UserAddedCharacter[]> {
+    const response = await fetch(`${API_BASE_URL}/users/${userId}/characters/added`);
+    if (!response.ok) throw new Error('Failed to fetch user added characters');
+    return response.json();
+  },
+
+  async isCharacterAdded(userId: number, characterId: number): Promise<{ character_id: number; is_added: boolean }> {
+    const response = await fetch(`${API_BASE_URL}/users/${userId}/characters/${characterId}/is-added`);
+    if (!response.ok) throw new Error('Failed to check if character is added');
+    return response.json();
+  },
+
+  // ==================== User Character Progress APIs ====================
+  async getUserCharacterProgress(userId: number): Promise<any[]> {
+    const response = await fetch(`${API_BASE_URL}/users/${userId}/progress`);
+    if (!response.ok) throw new Error('Failed to fetch user character progress');
+    return response.json();
+  },
+
+  async updateUserCharacterProgress(
+    userId: number,
+    data: { character_id: number; is_learned: boolean; proficiency?: number }
+  ): Promise<{ message: string }> {
+    const response = await fetch(`${API_BASE_URL}/users/${userId}/progress`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    if (!response.ok) throw new Error('Failed to update character progress');
+    return response.json();
+  },
+
+  async getUserStats(userId: number): Promise<UserStats> {
+    const response = await fetch(`${API_BASE_URL}/users/${userId}/stats`);
+    if (!response.ok) throw new Error('Failed to fetch user stats');
     return response.json();
   },
 };

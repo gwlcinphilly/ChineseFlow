@@ -441,6 +441,52 @@ def get_all_characters() -> List[Dict]:
     } for row in rows]
 
 
+def delete_character(character_id: int) -> bool:
+    """Delete a character and all related data"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    try:
+        db_type = get_db_type()
+        
+        # Delete related records first (foreign key constraints)
+        if db_type == 'postgresql':
+            cursor.execute("DELETE FROM user_added_characters WHERE character_id = %s", (character_id,))
+            cursor.execute("DELETE FROM user_character_progress WHERE character_id = %s", (character_id,))
+            cursor.execute("DELETE FROM character_schedule WHERE character_id = %s", (character_id,))
+            cursor.execute("DELETE FROM character_progress WHERE character_id = %s", (character_id,))
+            cursor.execute("DELETE FROM words WHERE character_id = %s", (character_id,))
+            cursor.execute("DELETE FROM characters WHERE id = %s", (character_id,))
+        else:
+            cursor.execute("DELETE FROM user_added_characters WHERE character_id = ?", (character_id,))
+            cursor.execute("DELETE FROM user_character_progress WHERE character_id = ?", (character_id,))
+            cursor.execute("DELETE FROM character_schedule WHERE character_id = ?", (character_id,))
+            cursor.execute("DELETE FROM character_progress WHERE character_id = ?", (character_id,))
+            cursor.execute("DELETE FROM words WHERE character_id = ?", (character_id,))
+            cursor.execute("DELETE FROM characters WHERE id = ?", (character_id,))
+        
+        conn.commit()
+        return cursor.rowcount > 0
+    except Exception as e:
+        print(f"Error deleting character: {e}")
+        conn.rollback()
+        return False
+    finally:
+        conn.close()
+
+
+def is_character_exists(character: str) -> bool:
+    """Check if a character already exists in the database"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    cursor.execute("SELECT id FROM characters WHERE character = ?", (character,))
+    row = cursor.fetchone()
+    conn.close()
+    
+    return row is not None
+
+
 def _format_datetime(val):
     """Format datetime value for JSON (handles both string and datetime)"""
     if val is None:
@@ -486,7 +532,7 @@ def get_learned_characters() -> List[Dict]:
                cs.scheduled_date, cs.is_learned 
         FROM characters c
         JOIN character_schedule cs ON c.id = cs.character_id
-        WHERE cs.is_learned = 1
+        WHERE cs.is_learned = TRUE
         ORDER BY c.character
     """)
     rows = cursor.fetchall()
@@ -1096,44 +1142,471 @@ def update_user_character_progress(user_id: int, character_id: int, is_learned: 
         conn.close()
 
 
+# ==================== User Word Progress ====================
+
+def get_user_word_progress(user_id: int) -> List[Dict]:
+    """Get all word progress for a user"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    cursor.execute("""
+        SELECT uwp.*, w.pinyin, w.chinese_meaning, w.english_translation
+        FROM user_word_progress uwp
+        LEFT JOIN words w ON uwp.word_id = w.id
+        WHERE uwp.user_id = ?
+        ORDER BY uwp.learned_date DESC
+    """, (user_id,))
+    rows = cursor.fetchall()
+    conn.close()
+    
+    return [{
+        'id': row['id'],
+        'word_id': row['word_id'],
+        'word_text': row['word_text'],
+        'pinyin': row['pinyin'] if 'pinyin' in row.keys() else None,
+        'chinese_meaning': row['chinese_meaning'] if 'chinese_meaning' in row.keys() else None,
+        'english_translation': row['english_translation'] if 'english_translation' in row.keys() else None,
+        'is_learned': row['is_learned'],
+        'learned_date': _format_datetime(row['learned_date']),
+        'review_count': row['review_count'],
+        'proficiency': row['proficiency'],
+        'last_reviewed': _format_datetime(row['last_reviewed'])
+    } for row in rows]
+
+
+def get_user_learned_words(user_id: int) -> List[Dict]:
+    """Get all learned words for a user"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    cursor.execute("""
+        SELECT uwp.*, w.pinyin, w.chinese_meaning, w.english_translation
+        FROM user_word_progress uwp
+        LEFT JOIN words w ON uwp.word_id = w.id
+        WHERE uwp.user_id = ? AND uwp.is_learned = TRUE
+        ORDER BY uwp.learned_date DESC
+    """, (user_id,))
+    rows = cursor.fetchall()
+    conn.close()
+    
+    return [{
+        'id': row['id'],
+        'word_id': row['word_id'],
+        'word_text': row['word_text'],
+        'pinyin': row['pinyin'] if 'pinyin' in row.keys() else None,
+        'chinese_meaning': row['chinese_meaning'] if 'chinese_meaning' in row.keys() else None,
+        'english_translation': row['english_translation'] if 'english_translation' in row.keys() else None,
+        'learned_date': _format_datetime(row['learned_date']),
+        'proficiency': row['proficiency']
+    } for row in rows]
+
+
+def update_user_word_progress(user_id: int, word_text: str, is_learned: bool = True, 
+                               proficiency: int = None, word_id: int = None) -> bool:
+    """Update user's progress on a word"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    try:
+        # Check if word exists in words table
+        if word_id is None:
+            cursor.execute("SELECT id FROM words WHERE word = ?", (word_text,))
+            row = cursor.fetchone()
+            if row:
+                word_id = row['id']
+        
+        # Check if record exists
+        cursor.execute("""
+            SELECT id FROM user_word_progress 
+            WHERE user_id = ? AND word_text = ?
+        """, (user_id, word_text))
+        row = cursor.fetchone()
+        
+        if row:
+            # Update existing
+            if proficiency is not None:
+                cursor.execute("""
+                    UPDATE user_word_progress 
+                    SET is_learned = ?, proficiency = ?, review_count = review_count + 1,
+                        last_reviewed = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP,
+                        word_id = COALESCE(?, word_id)
+                    WHERE user_id = ? AND word_text = ?
+                """, (is_learned, proficiency, word_id, user_id, word_text))
+            else:
+                cursor.execute("""
+                    UPDATE user_word_progress 
+                    SET is_learned = ?, review_count = review_count + 1,
+                        last_reviewed = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP,
+                        word_id = COALESCE(?, word_id)
+                    WHERE user_id = ? AND word_text = ?
+                """, (is_learned, word_id, user_id, word_text))
+        else:
+            # Create new
+            cursor.execute("""
+                INSERT INTO user_word_progress 
+                (user_id, word_id, word_text, is_learned, proficiency, learned_date)
+                VALUES (?, ?, ?, ?, ?, CURRENT_DATE)
+            """, (user_id, word_id, word_text, is_learned, proficiency or 0))
+        
+        conn.commit()
+        return True
+    except Exception as e:
+        print(f"Error updating word progress: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def is_word_learned_by_user(user_id: int, word_text: str) -> bool:
+    """Check if a word is learned by user"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    cursor.execute("""
+        SELECT is_learned FROM user_word_progress 
+        WHERE user_id = ? AND word_text = ?
+    """, (user_id, word_text))
+    row = cursor.fetchone()
+    conn.close()
+    
+    return row['is_learned'] if row else False
+
+
+# ==================== User Reading History ====================
+
+def add_reading_history(user_id: int, article_title: str = None, sentence_id: int = None,
+                        sentence_chinese: str = None, duration_seconds: int = 0,
+                        words_encountered: int = 0) -> int:
+    """Add a reading history entry"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    try:
+        db_type = get_db_type()
+        if db_type == 'postgresql':
+            cursor.execute("""
+                INSERT INTO user_reading_history 
+                (user_id, article_title, sentence_id, sentence_chinese, duration_seconds, words_encountered)
+                VALUES (?, ?, ?, ?, ?, ?)
+                RETURNING id
+            """, (user_id, article_title, sentence_id, sentence_chinese, duration_seconds, words_encountered))
+            history_id = cursor.fetchone()['id']
+        else:
+            cursor.execute("""
+                INSERT INTO user_reading_history 
+                (user_id, article_title, sentence_id, sentence_chinese, duration_seconds, words_encountered)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (user_id, article_title, sentence_id, sentence_chinese, duration_seconds, words_encountered))
+            history_id = cursor.lastrowid
+        
+        conn.commit()
+        return history_id
+    except Exception as e:
+        print(f"Error adding reading history: {e}")
+        return 0
+    finally:
+        conn.close()
+
+
+def get_user_reading_history(user_id: int, limit: int = 50) -> List[Dict]:
+    """Get user's reading history"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    cursor.execute("""
+        SELECT * FROM user_reading_history 
+        WHERE user_id = ?
+        ORDER BY read_date DESC
+        LIMIT ?
+    """, (user_id, limit))
+    rows = cursor.fetchall()
+    conn.close()
+    
+    return [{
+        'id': row['id'],
+        'article_title': row['article_title'],
+        'sentence_id': row['sentence_id'],
+        'sentence_chinese': row['sentence_chinese'],
+        'read_date': _format_datetime(row['read_date']),
+        'duration_seconds': row['duration_seconds'],
+        'words_encountered': row['words_encountered']
+    } for row in rows]
+
+
+def record_reading_word(user_id: int, word_text: str, reading_history_id: int = None,
+                        word_id: int = None) -> bool:
+    """Record a word encountered during reading"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    try:
+        # Check if this word was already encountered by user
+        cursor.execute("""
+            SELECT id, encounter_count FROM user_reading_words 
+            WHERE user_id = ? AND word_text = ?
+        """, (user_id, word_text))
+        row = cursor.fetchone()
+        
+        if row:
+            # Update encounter count
+            cursor.execute("""
+                UPDATE user_reading_words 
+                SET encounter_count = encounter_count + 1,
+                    last_encounter_date = CURRENT_TIMESTAMP,
+                    reading_history_id = COALESCE(?, reading_history_id)
+                WHERE id = ?
+            """, (reading_history_id, row['id']))
+        else:
+            # First encounter
+            cursor.execute("""
+                INSERT INTO user_reading_words 
+                (user_id, word_text, word_id, reading_history_id)
+                VALUES (?, ?, ?, ?)
+            """, (user_id, word_text, word_id, reading_history_id))
+        
+        conn.commit()
+        return True
+    except Exception as e:
+        print(f"Error recording reading word: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def get_user_reading_words(user_id: int, limit: int = 100) -> List[Dict]:
+    """Get all words encountered by user during reading"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    cursor.execute("""
+        SELECT urw.*, w.pinyin, w.english_translation
+        FROM user_reading_words urw
+        LEFT JOIN words w ON urw.word_id = w.id
+        WHERE urw.user_id = ?
+        ORDER BY urw.encounter_count DESC, urw.last_encounter_date DESC
+        LIMIT ?
+    """, (user_id, limit))
+    rows = cursor.fetchall()
+    conn.close()
+    
+    return [{
+        'id': row['id'],
+        'word_text': row['word_text'],
+        'pinyin': row['pinyin'] if 'pinyin' in row.keys() else None,
+        'english_translation': row['english_translation'] if 'english_translation' in row.keys() else None,
+        'encounter_count': row['encounter_count'],
+        'first_encounter_date': _format_datetime(row['first_encounter_date']),
+        'last_encounter_date': _format_datetime(row['last_encounter_date']),
+        'is_learned': is_word_learned_by_user(user_id, row['word_text'])
+    } for row in rows]
+
+
+def get_user_reading_stats(user_id: int) -> Dict:
+    """Get reading statistics for a user"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    db_type = get_db_type()
+    
+    # Total reading sessions
+    if db_type == 'postgresql':
+        cursor.execute("""
+            SELECT COUNT(*) as count FROM user_reading_history 
+            WHERE user_id = %s
+        """, (user_id,))
+    else:
+        cursor.execute("""
+            SELECT COUNT(*) as count FROM user_reading_history 
+            WHERE user_id = ?
+        """, (user_id,))
+    row = cursor.fetchone()
+    total_sessions = row['count'] if row else 0
+    
+    # Total reading time
+    if db_type == 'postgresql':
+        cursor.execute("""
+            SELECT COALESCE(SUM(duration_seconds), 0) as total_time FROM user_reading_history 
+            WHERE user_id = %s
+        """, (user_id,))
+    else:
+        cursor.execute("""
+            SELECT COALESCE(SUM(duration_seconds), 0) as total_time FROM user_reading_history 
+            WHERE user_id = ?
+        """, (user_id,))
+    row = cursor.fetchone()
+    total_time = row['total_time'] if row else 0
+    
+    # Unique words encountered
+    if db_type == 'postgresql':
+        cursor.execute("""
+            SELECT COUNT(*) as count FROM user_reading_words 
+            WHERE user_id = %s
+        """, (user_id,))
+    else:
+        cursor.execute("""
+            SELECT COUNT(*) as count FROM user_reading_words 
+            WHERE user_id = ?
+        """, (user_id,))
+    row = cursor.fetchone()
+    unique_words = row['count'] if row else 0
+    
+    # Most encountered words
+    if db_type == 'postgresql':
+        cursor.execute("""
+            SELECT word_text, encounter_count FROM user_reading_words 
+            WHERE user_id = %s
+            ORDER BY encounter_count DESC
+            LIMIT 5
+        """, (user_id,))
+    else:
+        cursor.execute("""
+            SELECT word_text, encounter_count FROM user_reading_words 
+            WHERE user_id = ?
+            ORDER BY encounter_count DESC
+            LIMIT 5
+        """, (user_id,))
+    top_words = [{'word': row['word_text'], 'count': row['encounter_count']} for row in cursor.fetchall()]
+    
+    conn.close()
+    
+    return {
+        'total_sessions': total_sessions,
+        'total_time_seconds': total_time,
+        'unique_words_encountered': unique_words,
+        'top_words': top_words
+    }
+
+
+# ==================== User Added Characters ====================
+
+def add_user_character(user_id: int, character_id: int) -> bool:
+    """Record that a user added a character"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    try:
+        cursor.execute("""
+            INSERT INTO user_added_characters (user_id, character_id)
+            VALUES (?, ?)
+            ON CONFLICT (user_id, character_id) DO NOTHING
+        """, (user_id, character_id))
+        conn.commit()
+        return True
+    except Exception as e:
+        print(f"Error adding user character: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def get_user_added_characters(user_id: int) -> List[Dict]:
+    """Get all characters added by user"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    cursor.execute("""
+        SELECT c.id, c.character, c.pinyin, c.radical, c.stroke_count, uac.added_date
+        FROM user_added_characters uac
+        JOIN characters c ON uac.character_id = c.id
+        WHERE uac.user_id = ?
+        ORDER BY uac.added_date DESC
+    """, (user_id,))
+    rows = cursor.fetchall()
+    conn.close()
+    
+    return [{
+        'id': row['id'],
+        'character': row['character'],
+        'pinyin': row['pinyin'],
+        'radical': row['radical'],
+        'stroke_count': row['stroke_count'],
+        'added_date': _format_datetime(row['added_date'])
+    } for row in rows]
+
+
+def is_character_added_by_user(user_id: int, character_id: int) -> bool:
+    """Check if a character was added by user"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    cursor.execute("""
+        SELECT id FROM user_added_characters 
+        WHERE user_id = ? AND character_id = ?
+    """, (user_id, character_id))
+    row = cursor.fetchone()
+    conn.close()
+    
+    return row is not None
+
+
 def get_user_learning_stats(user_id: int) -> Dict:
     """Get learning statistics for a user"""
     conn = get_db()
     cursor = conn.cursor()
     
+    db_type = get_db_type()
+    
     # Total learned
-    cursor.execute("""
-        SELECT COUNT(*) FROM user_character_progress 
-        WHERE user_id = ? AND is_learned = 1
-    """, (user_id,))
-    learned = cursor.fetchone()[0]
+    if db_type == 'postgresql':
+        cursor.execute("""
+            SELECT COUNT(*) as count FROM user_character_progress 
+            WHERE user_id = %s AND is_learned = TRUE
+        """, (user_id,))
+    else:
+        cursor.execute("""
+            SELECT COUNT(*) as count FROM user_character_progress 
+            WHERE user_id = ? AND is_learned = TRUE
+        """, (user_id,))
+    row = cursor.fetchone()
+    learned = row['count'] if row else 0
     
     # Total in progress
-    cursor.execute("""
-        SELECT COUNT(*) FROM user_character_progress 
-        WHERE user_id = ? AND is_learned = 0
-    """, (user_id,))
-    in_progress = cursor.fetchone()[0]
+    if db_type == 'postgresql':
+        cursor.execute("""
+            SELECT COUNT(*) as count FROM user_character_progress 
+            WHERE user_id = %s AND is_learned = FALSE
+        """, (user_id,))
+    else:
+        cursor.execute("""
+            SELECT COUNT(*) as count FROM user_character_progress 
+            WHERE user_id = ? AND is_learned = FALSE
+        """, (user_id,))
+    row = cursor.fetchone()
+    in_progress = row['count'] if row else 0
     
     # Average proficiency
-    cursor.execute("""
-        SELECT AVG(proficiency) FROM user_character_progress 
-        WHERE user_id = ?
-    """, (user_id,))
-    avg_proficiency = cursor.fetchone()[0] or 0
+    if db_type == 'postgresql':
+        cursor.execute("""
+            SELECT AVG(proficiency) as avg_prof FROM user_character_progress 
+            WHERE user_id = %s
+        """, (user_id,))
+    else:
+        cursor.execute("""
+            SELECT AVG(proficiency) as avg_prof FROM user_character_progress 
+            WHERE user_id = ?
+        """, (user_id,))
+    row = cursor.fetchone()
+    avg_proficiency = row['avg_prof'] if row and row['avg_prof'] else 0
     
     # Recent activity (last 7 days)
-    cursor.execute("""
-        SELECT COUNT(*) FROM user_character_progress 
-        WHERE user_id = ? AND learned_date >= DATE('now', '-7 days')
-    """, (user_id,))
-    recent = cursor.fetchone()[0]
+    if db_type == 'postgresql':
+        cursor.execute("""
+            SELECT COUNT(*) as count FROM user_character_progress 
+            WHERE user_id = %s AND learned_date >= CURRENT_DATE - INTERVAL '7 days'
+        """, (user_id,))
+    else:
+        cursor.execute("""
+            SELECT COUNT(*) as count FROM user_character_progress 
+            WHERE user_id = ? AND learned_date >= DATE('now', '-7 days')
+        """, (user_id,))
+    row = cursor.fetchone()
+    recent = row['count'] if row else 0
     
     conn.close()
     
     return {
         'learned': learned,
         'in_progress': in_progress,
-        'average_proficiency': round(avg_proficiency, 1),
+        'average_proficiency': round(avg_proficiency, 1) if avg_proficiency else 0,
         'recent_activity': recent
     }

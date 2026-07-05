@@ -12,7 +12,7 @@
 3. 选择 **PostgreSQL** 作为数据库类型
 4. 粘贴你的 Neon PostgreSQL 连接 URL:
    ```
-   postgresql://neondb_owner:REDACTED@ep-purple-fire-airnrw5w-pooler.c-4.us-east-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+   postgresql://user:password@host/dbname?sslmode=require&channel_binding=require
    ```
 5. 点击 **保存设置**
 

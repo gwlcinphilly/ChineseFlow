@@ -21,8 +21,15 @@ FRONTEND_PORT="8082"
 BACKEND_CONTAINER="chineseflow-api"
 FRONTEND_CONTAINER="chineseflow-web"
 
-# Neon PostgreSQL URL
-DATABASE_URL="${DATABASE_URL:-postgresql://neondb_owner:REDACTED@ep-purple-fire-airnrw5w-pooler.c-4.us-east-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require}"
+# Neon PostgreSQL URL - load from repo-root .env (not committed, see .env.example)
+if [ -z "$DATABASE_URL" ] && [ -f ".env" ]; then
+    export $(grep -v '^#' .env | xargs)
+fi
+
+if [ -z "$DATABASE_URL" ]; then
+    echo "ERROR: DATABASE_URL is not set. Copy .env.example to .env and fill in your database URL, or export DATABASE_URL before running this script."
+    exit 1
+fi
 
 echo "=========================================="
 echo "ChineseFlow Full Stack Deployment"

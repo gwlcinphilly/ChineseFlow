@@ -11,9 +11,17 @@ from database import (
     update_character_progress, get_learning_stats, init_db, seed_sample_data,
     add_word, get_words_by_character, get_all_words, update_word, delete_word, get_word_by_id, get_word_by_text,
     get_learned_characters, update_character_by_id,
+    # Character deletion
+    delete_character, is_character_exists,
     # User management
     get_all_users, create_user, get_user_by_id, update_user, delete_user,
-    get_user_character_progress, update_user_character_progress, get_user_learning_stats
+    get_user_character_progress, update_user_character_progress, get_user_learning_stats,
+    # User word progress
+    get_user_word_progress, get_user_learned_words, update_user_word_progress, is_word_learned_by_user,
+    # User reading history
+    add_reading_history, get_user_reading_history, record_reading_word, get_user_reading_words, get_user_reading_stats,
+    # User added characters
+    add_user_character, get_user_added_characters, is_character_added_by_user
 )
 from ai_service import (
     generate_character_content, generate_character_image, test_api_key,
@@ -381,6 +389,13 @@ async def get_learned():
     return get_learned_characters()
 
 
+@app.get("/api/characters/check/{character}")
+async def check_character_exists(character: str):
+    """Check if a character already exists"""
+    exists = is_character_exists(character)
+    return {"character": character, "exists": exists}
+
+
 @app.get("/api/characters/{character}", response_model=CharacterResponse)
 async def get_character_details(character: str):
     """Get detailed information about a character in traditional format"""
@@ -395,6 +410,15 @@ async def mark_character_progress(character_id: int, proficiency: Optional[int] 
     """Mark a character as learned/update progress"""
     update_character_progress(character_id, proficiency)
     return {"message": "Progress updated successfully"}
+
+
+@app.delete("/api/characters/{character_id}")
+async def delete_character_api(character_id: int):
+    """Delete a character"""
+    success = delete_character(character_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Character not found or could not be deleted")
+    return {"message": "Character deleted successfully"}
 
 
 # ==================== Learning Stats API ====================
@@ -490,6 +514,126 @@ async def update_user_progress(user_id: int, progress: UserProgressUpdate):
 async def get_user_stats(user_id: int):
     """Get user's learning statistics"""
     return get_user_learning_stats(user_id)
+
+
+# ==================== User Word Progress APIs ====================
+
+@app.get("/api/users/{user_id}/words/progress")
+async def get_user_words_progress(user_id: int):
+    """Get user's word learning progress"""
+    return get_user_word_progress(user_id)
+
+
+@app.get("/api/users/{user_id}/words/learned")
+async def get_user_learned_words_api(user_id: int):
+    """Get all words learned by user"""
+    return get_user_learned_words(user_id)
+
+
+class WordProgressUpdate(BaseModel):
+    word_text: str
+    word_id: Optional[int] = None
+    is_learned: bool
+    proficiency: Optional[int] = None
+
+
+@app.post("/api/users/{user_id}/words/progress")
+async def update_user_word_progress_api(user_id: int, progress: WordProgressUpdate):
+    """Update user's word learning progress"""
+    success = update_user_word_progress(
+        user_id,
+        progress.word_text,
+        progress.is_learned,
+        progress.proficiency,
+        progress.word_id
+    )
+    if not success:
+        raise HTTPException(status_code=400, detail="Failed to update word progress")
+    return {"message": "Word progress updated successfully"}
+
+
+@app.get("/api/users/{user_id}/words/{word_text}/learned")
+async def check_word_learned(user_id: int, word_text: str):
+    """Check if a specific word is learned by user"""
+    return {"word": word_text, "is_learned": is_word_learned_by_user(user_id, word_text)}
+
+
+# ==================== User Reading History APIs ====================
+
+class ReadingHistoryCreate(BaseModel):
+    article_title: Optional[str] = None
+    sentence_id: Optional[int] = None
+    sentence_chinese: Optional[str] = None
+    duration_seconds: int = 0
+    words_encountered: int = 0
+    words: Optional[List[str]] = None  # List of words encountered
+
+
+@app.post("/api/users/{user_id}/reading")
+async def add_user_reading_history(user_id: int, reading: ReadingHistoryCreate):
+    """Add a reading history entry"""
+    history_id = add_reading_history(
+        user_id,
+        reading.article_title,
+        reading.sentence_id,
+        reading.sentence_chinese,
+        reading.duration_seconds,
+        reading.words_encountered
+    )
+    
+    if history_id == 0:
+        raise HTTPException(status_code=500, detail="Failed to add reading history")
+    
+    # Record words encountered
+    if reading.words:
+        for word_text in reading.words:
+            # Try to find word_id
+            word = get_word_by_text(word_text)
+            word_id = word['id'] if word else None
+            record_reading_word(user_id, word_text, history_id, word_id)
+    
+    return {"id": history_id, "message": "Reading history added successfully"}
+
+
+@app.get("/api/users/{user_id}/reading")
+async def get_user_reading(user_id: int, limit: int = 50):
+    """Get user's reading history"""
+    return get_user_reading_history(user_id, limit)
+
+
+@app.get("/api/users/{user_id}/reading/words")
+async def get_user_reading_words_api(user_id: int, limit: int = 100):
+    """Get all words encountered by user during reading"""
+    return get_user_reading_words(user_id, limit)
+
+
+@app.get("/api/users/{user_id}/reading/stats")
+async def get_user_reading_statistics(user_id: int):
+    """Get user's reading statistics"""
+    return get_user_reading_stats(user_id)
+
+
+# ==================== User Added Characters APIs ====================
+
+@app.post("/api/users/{user_id}/characters/{character_id}/added")
+async def mark_character_added_by_user(user_id: int, character_id: int):
+    """Mark a character as added by user"""
+    success = add_user_character(user_id, character_id)
+    if not success:
+        raise HTTPException(status_code=400, detail="Failed to mark character as added")
+    return {"message": "Character marked as added by user"}
+
+
+@app.get("/api/users/{user_id}/characters/added")
+async def get_user_added_chars(user_id: int):
+    """Get all characters added by user"""
+    return get_user_added_characters(user_id)
+
+
+@app.get("/api/users/{user_id}/characters/{character_id}/is-added")
+async def check_character_added(user_id: int, character_id: int):
+    """Check if a character was added by user"""
+    return {"character_id": character_id, "is_added": is_character_added_by_user(user_id, character_id)}
 
 
 # ==================== AI Generation APIs ====================

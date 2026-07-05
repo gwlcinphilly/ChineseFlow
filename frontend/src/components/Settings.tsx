@@ -136,6 +136,8 @@ export function Settings() {
   const [newDisplayName, setNewDisplayName] = useState('');
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [userLoading, setUserLoading] = useState(false);
+  const [editingUserId, setEditingUserId] = useState<number | null>(null);
+  const [editDisplayName, setEditDisplayName] = useState('');
 
   useEffect(() => {
     loadSettings();
@@ -156,11 +158,8 @@ export function Settings() {
 
   const loadUsers = async () => {
     try {
-      console.log('Loading users...');
       const response = await fetch(`${API_BASE_URL}/users`);
-      console.log('Response status:', response.status);
       const data = await response.json();
-      console.log('Users data:', data);
       // Ensure data is an array
       const usersArray = Array.isArray(data) ? data : [];
       setUsers(usersArray);
@@ -257,6 +256,45 @@ export function Settings() {
       }
     } catch (err) {
       alert('删除失败');
+    }
+  };
+
+  const handleStartEdit = (user: User) => {
+    setEditingUserId(user.id);
+    setEditDisplayName(user.display_name || user.username);
+  };
+
+  const handleCancelEdit = () => {
+    setEditingUserId(null);
+    setEditDisplayName('');
+  };
+
+  const handleSaveEdit = async (userId: number) => {
+    if (!editDisplayName.trim()) return;
+
+    try {
+      setUserLoading(true);
+      const response = await fetch(`${API_BASE_URL}/users/${userId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ display_name: editDisplayName.trim() })
+      });
+
+      if (response.ok) {
+        setEditingUserId(null);
+        setEditDisplayName('');
+        await loadUsers();
+        if (currentUser?.id === userId) {
+          setCurrentUser({ ...currentUser, display_name: editDisplayName.trim() });
+        }
+      } else {
+        const err = await response.json();
+        alert(err.detail || '更新失败');
+      }
+    } catch (err) {
+      alert('更新失败');
+    } finally {
+      setUserLoading(false);
     }
   };
 
@@ -523,7 +561,7 @@ export function Settings() {
             </div>
           </div>
 
-          {/* Instructions }}
+          {/* Instructions */}
           <div className="card bg-amber-50/50 dark:bg-amber-900/10">
             <h3 className="font-semibold mb-3">💡 使用说明</h3>
             <ul className="space-y-2 text-sm text-stone-600 dark:text-stone-400">
@@ -537,7 +575,6 @@ export function Settings() {
 
       {activeTab === 'users' && (
         <div className="space-y-6">
-          <div className="text-xs text-red-500">Debug: activeTab={activeTab}, users={JSON.stringify(users)?.slice(0,100)}</div>
           {/* Current User */}
           <div className="card">
             <h3 className="text-lg font-semibold mb-4">当前用户</h3>
@@ -604,20 +641,45 @@ export function Settings() {
               </div>
             )}
 
-            <div className="text-xs text-stone-400 mb-2">Debug: users type = {typeof users}, length = {users?.length}</div>
             {users.length === 0 ? (
               <p className="text-stone-500 text-center py-4">暂无用户</p>
             ) : (
               <div className="space-y-2">
                 {users.map((user) => (
-                  <div 
+                  <div
                     key={user.id}
-                    className={`flex items-center justify-between p-3 rounded-lg ${
-                      currentUser?.id === user.id 
-                        ? 'bg-amber-50 dark:bg-amber-900/20 border border-amber-200' 
+                    className={`p-3 rounded-lg ${
+                      currentUser?.id === user.id
+                        ? 'bg-amber-50 dark:bg-amber-900/20 border border-amber-200'
                         : 'bg-stone-50 dark:bg-stone-800'
                     }`}
                   >
+                  {editingUserId === user.id ? (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={editDisplayName}
+                        onChange={(e) => setEditDisplayName(e.target.value)}
+                        placeholder="显示名称"
+                        className="input flex-1"
+                        autoFocus
+                      />
+                      <button
+                        onClick={() => handleSaveEdit(user.id)}
+                        disabled={userLoading || !editDisplayName.trim()}
+                        className="text-sm px-3 py-1.5 rounded-lg bg-amber-500 text-white hover:bg-amber-600 disabled:opacity-50"
+                      >
+                        保存
+                      </button>
+                      <button
+                        onClick={handleCancelEdit}
+                        className="text-sm px-3 py-1.5 rounded-lg bg-stone-200 dark:bg-stone-700 hover:bg-stone-300"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
                       <div className="w-10 h-10 rounded-full bg-stone-200 dark:bg-stone-700 flex items-center justify-center text-lg font-bold">
                         {(user.display_name || user.username)[0]}
@@ -638,6 +700,12 @@ export function Settings() {
                       >
                         切换
                       </button>
+                      <button
+                        onClick={() => handleStartEdit(user)}
+                        className="text-sm px-3 py-1.5 rounded-lg bg-stone-200 dark:bg-stone-700 hover:bg-stone-300"
+                      >
+                        编辑
+                      </button>
                       {user.id !== 1 && (
                         <button
                           onClick={() => handleDeleteUser(user.id)}
@@ -647,6 +715,8 @@ export function Settings() {
                         </button>
                       )}
                     </div>
+                    </div>
+                  )}
                   </div>
                 ))}
               </div>

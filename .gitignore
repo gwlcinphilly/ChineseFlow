@@ -48,6 +48,9 @@ settings.json
 *.log
 logs/
 
+# Runtime PIDs
+*.pid
+
 # Test coverage
 coverage/
 .nyc_output/

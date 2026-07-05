@@ -160,3 +160,71 @@ export interface UserStats {
   average_proficiency: number;
   recent_activity: number;
 }
+
+// ==================== User Word Progress Types ====================
+
+export interface UserWordProgress {
+  id: number;
+  word_id?: number;
+  word_text: string;
+  pinyin?: string;
+  chinese_meaning?: string;
+  english_translation?: string;
+  is_learned: boolean;
+  learned_date: string;
+  review_count: number;
+  proficiency: number;
+  last_reviewed?: string;
+}
+
+export interface LearnedWord {
+  id: number;
+  word_id?: number;
+  word_text: string;
+  pinyin?: string;
+  chinese_meaning?: string;
+  english_translation?: string;
+  learned_date: string;
+  proficiency: number;
+}
+
+// ==================== User Reading History Types ====================
+
+export interface ReadingHistory {
+  id: number;
+  article_title?: string;
+  sentence_id?: number;
+  sentence_chinese?: string;
+  read_date: string;
+  duration_seconds: number;
+  words_encountered: number;
+}
+
+export interface ReadingWord {
+  id: number;
+  word_text: string;
+  pinyin?: string;
+  english_translation?: string;
+  encounter_count: number;
+  first_encounter_date: string;
+  last_encounter_date: string;
+  is_learned: boolean;
+}
+
+export interface ReadingStats {
+  total_sessions: number;
+  total_time_seconds: number;
+  unique_words_encountered: number;
+  top_words: { word: string; count: number }[];
+}
+
+// ==================== User Added Character Types ====================
+
+export interface UserAddedCharacter {
+  id: number;
+  character: string;
+  pinyin: string;
+  radical: string;
+  stroke_count: number;
+  added_date: string;
+}

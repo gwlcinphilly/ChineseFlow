@@ -15,9 +15,6 @@ try:
 except ImportError:
     POSTGRES_AVAILABLE = False
 
-# Default Neon PostgreSQL URL - used by all environments
-DEFAULT_NEON_URL = "postgresql://neondb_owner:REDACTED@ep-purple-fire-airnrw5w-pooler.c-4.us-east-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
-
 # Database configuration (legacy - for migration only)
 DB_PATH = Path(__file__).parent / "data" / "chinese_learning.db"
 
@@ -33,13 +30,12 @@ def get_postgres_url() -> Optional[str]:
     Priority:
     1. DATABASE_URL environment variable
     2. Settings file (for backward compatibility)
-    3. Default Neon URL (fallback for all environments)
     """
     # Check environment variable first
     env_url = os.getenv('DATABASE_URL')
     if env_url:
         return env_url
-    
+
     # Fall back to settings file
     try:
         from settings_manager import load_settings
@@ -50,9 +46,8 @@ def get_postgres_url() -> Optional[str]:
             return url
     except Exception:
         pass
-    
-    # Default to Neon PostgreSQL for all environments
-    return DEFAULT_NEON_URL
+
+    return None
 
 
 class PostgresCursorWrapper:
@@ -222,6 +217,64 @@ def init_postgres_tables(cursor):
         VALUES (1, 'default', 'Default User')
         ON CONFLICT (id) DO NOTHING
     """)
+    
+    # User word progress - track learned words per user
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_word_progress (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
+            word_text TEXT NOT NULL,
+            is_learned BOOLEAN DEFAULT FALSE,
+            learned_date DATE DEFAULT CURRENT_DATE,
+            review_count INTEGER DEFAULT 0,
+            last_reviewed TIMESTAMP,
+            proficiency INTEGER DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(user_id, word_id)
+        )
+    """)
+    
+    # User reading history - track reading sessions
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_reading_history (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            article_title TEXT,
+            sentence_id INTEGER,
+            sentence_chinese TEXT,
+            read_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            duration_seconds INTEGER DEFAULT 0,
+            words_encountered INTEGER DEFAULT 0
+        )
+    """)
+    
+    # User reading words - track words encountered during reading
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_reading_words (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            reading_history_id INTEGER REFERENCES user_reading_history(id) ON DELETE CASCADE,
+            word_text TEXT NOT NULL,
+            word_id INTEGER REFERENCES words(id) ON DELETE SET NULL,
+            encounter_count INTEGER DEFAULT 1,
+            first_encounter_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            last_encounter_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(user_id, word_text)
+        )
+    """)
+    
+    # User added characters - track characters added by each user
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_added_characters (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+            added_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(user_id, character_id)
+        )
+    """)
 
 
 def init_db():
@@ -346,4 +399,70 @@ def _init_sqlite_tables(cursor):
     cursor.execute("""
         INSERT OR IGNORE INTO users (id, username, display_name) 
         VALUES (1, 'default', 'Default User')
+    """)
+    
+    # User word progress - track learned words per user
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_word_progress (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            word_id INTEGER,
+            word_text TEXT NOT NULL,
+            is_learned BOOLEAN DEFAULT FALSE,
+            learned_date DATE DEFAULT CURRENT_DATE,
+            review_count INTEGER DEFAULT 0,
+            last_reviewed TIMESTAMP,
+            proficiency INTEGER DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY (word_id) REFERENCES words(id) ON DELETE CASCADE,
+            UNIQUE(user_id, word_text)
+        )
+    """)
+    
+    # User reading history - track reading sessions
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_reading_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            article_title TEXT,
+            sentence_id INTEGER,
+            sentence_chinese TEXT,
+            read_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            duration_seconds INTEGER DEFAULT 0,
+            words_encountered INTEGER DEFAULT 0,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        )
+    """)
+    
+    # User reading words - track words encountered during reading
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_reading_words (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            reading_history_id INTEGER,
+            word_text TEXT NOT NULL,
+            word_id INTEGER,
+            encounter_count INTEGER DEFAULT 1,
+            first_encounter_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            last_encounter_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY (reading_history_id) REFERENCES user_reading_history(id) ON DELETE CASCADE,
+            FOREIGN KEY (word_id) REFERENCES words(id) ON DELETE SET NULL,
+            UNIQUE(user_id, word_text)
+        )
+    """)
+    
+    # User added characters - track characters added by each user
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_added_characters (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            character_id INTEGER NOT NULL,
+            added_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE,
+            UNIQUE(user_id, character_id)
+        )
     """)

@@ -52,7 +52,7 @@ After deployment:
 - Connection URL configured automatically
 
 ```
-postgresql://neondb_owner:REDACTED@ep-purple-fire-airnrw5w-pooler.c-4.us-east-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+postgresql://user:password@host/dbname?sslmode=require&channel_binding=require
 ```
 
 See `DATABASE.md` for more details.

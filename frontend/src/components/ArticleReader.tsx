@@ -1,14 +1,17 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import type { Article, Word } from '../types';
 import { useSpeechRecognition } from '../hooks/useSpeechRecognition';
 import { useSpeechSynthesis } from '../hooks/useSpeechSynthesis';
 import { WordTooltip } from './WordTooltip';
+import { useUser } from '../contexts/UserContext';
+import { api } from '../api';
 
 interface ArticleReaderProps {
   article: Article;
 }
 
 export const ArticleReader: React.FC<ArticleReaderProps> = ({ article }) => {
+  const { currentUser } = useUser();
   const [showPinyin, setShowPinyin] = useState(true);
   const [showTranslation, setShowTranslation] = useState(true);
   const [selectedWord, setSelectedWord] = useState<{
@@ -16,6 +19,8 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({ article }) => {
     position: { x: number; y: number };
   } | null>(null);
   const [highlightedCharIndex, setHighlightedCharIndex] = useState<number>(-1);
+  const [readStartTime, setReadStartTime] = useState<number | null>(null);
+  const [encounteredWords, setEncounteredWords] = useState<Set<string>>(new Set());
 
   const {
     isListening,
@@ -29,6 +34,50 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({ article }) => {
   const { speak, stop: stopSpeaking, isSpeaking } = useSpeechSynthesis();
 
   const articleRef = useRef<HTMLDivElement>(null);
+
+  // Record reading start time
+  useEffect(() => {
+    setReadStartTime(Date.now());
+    return () => {
+      // Record reading history when component unmounts
+      if (readStartTime && currentUser) {
+        const duration = Math.floor((Date.now() - readStartTime) / 1000);
+        if (duration > 5) {
+          recordReadingSession(duration);
+        }
+      }
+    };
+  }, [currentUser]);
+
+  const recordReadingSession = useCallback(async (duration: number) => {
+    if (!currentUser) return;
+    
+    try {
+      // Get all words from article
+      const allWords = article.sentences.flatMap(s => s.words.map(w => w.text));
+      const uniqueWords = Array.from(new Set(allWords));
+      
+      await api.addReadingHistory(currentUser.id, {
+        article_title: article.title,
+        duration_seconds: duration,
+        words_encountered: uniqueWords.length,
+        words: uniqueWords,
+      });
+    } catch (error) {
+      console.error('Failed to record reading history:', error);
+    }
+  }, [currentUser, article]);
+
+  // Record word when clicked
+  const recordWordEncounter = useCallback(async (wordText: string) => {
+    if (!currentUser) return;
+    
+    setEncounteredWords(prev => {
+      const newSet = new Set(prev);
+      newSet.add(wordText);
+      return newSet;
+    });
+  }, [currentUser]);
 
   // Highlight matching text based on speech recognition transcript
   useEffect(() => {
@@ -54,6 +103,9 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({ article }) => {
         y: rect.top,
       },
     });
+    
+    // Record word encounter
+    recordWordEncounter(word.text);
   };
 
   const handleSpeakSentence = (sentenceIndex: number) => {
@@ -93,6 +145,23 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({ article }) => {
 
   return (
     <div className="space-y-6">
+      {/* Reading Stats */}
+      {currentUser && encounteredWords.size > 0 && (
+        <div className="glass-card bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/20 dark:to-indigo-900/20">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-sm text-gray-600 dark:text-gray-400">本次阅读已记录词语</p>
+              <p className="text-2xl font-bold text-blue-600 dark:text-blue-400">
+                {encounteredWords.size} <span className="text-sm font-normal text-gray-500">个</span>
+              </p>
+            </div>
+            <div className="text-right">
+              <p className="text-xs text-gray-500">点击词语可查看详情并标记为已学习</p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Controls */}
       <div className="glass-card">
         <div className="flex flex-wrap gap-4 items-center justify-between">
