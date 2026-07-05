@@ -46,7 +46,7 @@ Other deploy targets (Render, Vercel+Render, Fly.io) exist but mirror is the pri
 
 ### Backend (`backend/`)
 - `main.py` — single FastAPI app with all routes (characters, words, users, AI generation, settings). Pydantic models are defined inline above their route groups rather than in a separate schemas module.
-- `db_manager.py` — dual-database abstraction layer. `get_db_type()` picks `postgresql` if `DATABASE_URL` (or `settings.json` database config) is set, else falls back to local SQLite. Provides `get_db()`, `PostgresConnectionWrapper`/`PostgresCursorWrapper` so the rest of the code can use sqlite3-style `?` placeholders regardless of backend (they get translated to `%s` for Postgres).
+- `db_manager.py` — `get_db_type()` always returns `postgresql` (SQLite code paths still exist but are legacy/unreachable through normal app flow — see `migrate_to_postgres.py`). `get_postgres_url()` reads `DATABASE_URL` env var, falling back to `backend/data/settings.json`'s `database.postgresql_url`; raises `RuntimeError` if neither is set (no hardcoded default — see Credentials below). Provides `get_db()`, `PostgresConnectionWrapper`/`PostgresCursorWrapper` so the rest of the code can use sqlite3-style `?` placeholders (translated to `%s` for Postgres).
 - `database.py` — all data-access functions (characters, words, users, per-user progress, reading history, learning stats). Every environment (local, mirror, Render) is configured to point at the **same Neon PostgreSQL database** — there is intentionally no per-environment data isolation. SQLite is a legacy/emergency-only fallback (see `DATABASE.md`).
 - `ai_service.py` — pluggable AI provider layer for content generation (儿歌/字源/名句 for characters) and image generation. Providers: Kimi/Moonshot, OpenRouter, OpenAI (DALL-E 3), SiliconFlow, plus free Pollinations.ai image generation. Each provider has its own `_call_<provider>` / `generate_<provider>_image` function; provider choice comes from settings, not env vars.
 - `settings_manager.py` — reads/writes `backend/data/settings.json` (AI provider + API key + database config).
@@ -61,11 +61,17 @@ Other deploy targets (Render, Vercel+Render, Fly.io) exist but mirror is the pri
 - `components/ArticleReader.tsx` — reading practice using the Web Speech API (recognition + synthesis), pinyin/translation toggles.
 - `components/ProgressTracker.tsx` — per-user stats/history (recently expanded significantly alongside the multi-user feature).
 - `components/WordTooltip.tsx` — inline word definition popovers.
+- `components/Settings.tsx` — AI provider config, its own separate user-management tab (add/edit/switch/delete users via direct `fetch` calls, not `UserContext`), and AI prompt reference. Be careful with JSX comments in this file (`{/* ... */}`) — a malformed one previously swallowed a whole conditional tab block silently.
 - `api.ts` — single API client; base URL is `http://localhost:8000/api` locally, overridden via `VITE_API_URL` in `.env.production` for deployed builds (see `frontend/.env.example`).
 - `types.ts` — shared TypeScript interfaces mirroring the backend Pydantic models.
 
 ### Database
-Neon PostgreSQL is the single shared database across local, mirror, and any cloud deployment — this is a deliberate choice for data consistency, not an oversight. `DATABASE_URL` env var (or `backend/data/settings.json`) selects it; unset it to fall back to local SQLite for emergency/offline use. Full details in `DATABASE.md`.
+Neon PostgreSQL is the single shared database across local, mirror, and any cloud deployment — this is a deliberate choice for data consistency, not an oversight. Full details in `DATABASE.md`.
+
+### Credentials
+The Neon `DATABASE_URL` (and any other real secrets) must live only in a repo-root `.env` (gitignored, never committed — see `.env.example` for the format). `start-backend.sh`, `start-backend.bat`, `start-background.sh`, `deploy.sh`, and `docker-compose.yml` all read `DATABASE_URL` from this `.env` (or an already-exported shell env var) and fail loudly if it's missing — none of them hardcode a fallback connection string anymore. `backend/data/settings.json` (gitignored) can also carry a `database.postgresql_url` as a secondary source, and holds the live AI provider API key — never commit it.
+
+A real Neon password was previously hardcoded across several files and pushed to this public repo; history was rewritten with `git-filter-repo` (replacing the leaked password) and force-pushed. The owner chose not to rotate the Neon password itself. If you add a new script or doc that needs the DB URL, source it from `.env` — don't reintroduce a literal connection string.
 
 ## Key docs already in the repo
 - `README.md` — user-facing quick start and feature tour.
