@@ -1,3 +1,8 @@
 fastapi==0.109.0
 uvicorn[standard]==0.27.0
+# MeloTTS's commons.py uses @torch.jit.script at import time; recent torch (2.4+)
+# dropped the eager torch.jit.script API it relies on, so pin to a version that
+# still has it.
+torch==2.1.2
+torchaudio==2.1.2
 git+https://github.com/myshell-ai/MeloTTS.git
