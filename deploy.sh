@@ -156,6 +156,7 @@ EOF
         --exclude='*.pyc' \
         --exclude='.git' \
         --exclude='data/*.json' \
+        --exclude='data/uploads' \
         --exclude='*.log' \
         backend/ ${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_DIR}/backend/
     
