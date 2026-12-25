@@ -1,8 +1,10 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pypinyin import pinyin, Style
 import jieba
 import json
+import re
 from pathlib import Path
 from typing import List, Dict, Optional
 from pydantic import BaseModel
@@ -21,13 +23,17 @@ from database import (
     # User reading history
     add_reading_history, get_user_reading_history, record_reading_word, get_user_reading_words, get_user_reading_stats,
     # User added characters
-    add_user_character, get_user_added_characters, is_character_added_by_user
+    add_user_character, get_user_added_characters, is_character_added_by_user,
+    # Articles
+    create_article, get_article_by_id, get_current_article, list_articles,
+    set_current_article, delete_article, update_article_sentence, delete_article_sentence
 )
 from ai_service import (
     generate_character_content, generate_character_image, test_api_key,
     AISettings, CharacterContent
 )
 from settings_manager import load_settings, save_settings, update_settings
+from tts_service import synthesize as synthesize_tts
 
 app = FastAPI(title="ChineseFlow API")
 
@@ -57,6 +63,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Uploaded/recorded media (mp3 recordings, uploaded pictures) - stored on disk in their
+# original format under backend/data/uploads/, never as database blobs. See file_storage.py.
+from file_storage import UPLOADS_DIR
+app.mount("/media", StaticFiles(directory=str(UPLOADS_DIR)), name="media")
+
 # Data directory
 DATA_DIR = Path(__file__).parent / "data"
 DATA_DIR.mkdir(exist_ok=True)
@@ -78,9 +89,25 @@ class Sentence(BaseModel):
 
 
 class Article(BaseModel):
+    id: Optional[int] = None
     title: str
     level: str
     sentences: List[Sentence]
+
+
+class ArticleListItem(BaseModel):
+    id: int
+    title: str
+    level: str
+    source: Optional[str] = None
+    is_current: bool
+    created_at: str
+    sentence_count: int
+
+
+class SentenceUpdateRequest(BaseModel):
+    chinese: str
+    translation: str
 
 
 class ProgressSession(BaseModel):
@@ -168,25 +195,37 @@ def segment_and_get_words(sentence: str, translations: Optional[Dict[str, str]] 
     return word_list
 
 
-def load_article() -> Optional[Article]:
-    """Load article from JSON file"""
-    article_file = DATA_DIR / "article.json"
-    if article_file.exists():
-        with open(article_file, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return Article(**data)
-    return None
+def _db_article_to_model(data: Dict) -> Article:
+    """Convert a database article dict (from get_article_by_id/get_current_article) into the API model."""
+    return Article(
+        id=data['id'],
+        title=data['title'],
+        level=data['level'],
+        sentences=[
+            Sentence(
+                id=s['id'],
+                chinese=s['chinese'],
+                pinyin=s['pinyin'],
+                translation=s['translation'],
+                words=[Word(**w) for w in s['words']]
+            )
+            for s in data['sentences']
+        ]
+    )
 
 
-def save_article(article: Article):
-    """Save article to JSON file"""
-    article_file = DATA_DIR / "article.json"
-    with open(article_file, "w", encoding="utf-8") as f:
-        json.dump(article.model_dump(), f, ensure_ascii=False, indent=2)
+def get_or_create_current_article() -> Article:
+    """Get the current article from the database, seeding a sample one on first run."""
+    data = get_current_article()
+    if not data:
+        sample = create_sample_article()
+        article_id = create_article(sample['title'], sample['level'], sample['sentences'], source='sample')
+        data = get_article_by_id(article_id)
+    return _db_article_to_model(data)
 
 
-def create_sample_article():
-    """Create a sample article for demonstration"""
+def create_sample_article() -> Dict:
+    """Build sample article content for demonstration/seeding (not yet persisted)"""
     sample_data = {
         "title": "我的家人",
         "level": "intermediate",
@@ -269,12 +308,12 @@ def create_sample_article():
     for sentence in sample_data["sentences"]:
         sentence["words"] = [
             w.model_dump() for w in segment_and_get_words(
-                sentence["chinese"], 
+                sentence["chinese"],
                 word_translations
             )
         ]
-    
-    return Article(**sample_data)
+
+    return sample_data
 
 
 # ==================== API Routes ====================
@@ -287,24 +326,162 @@ async def root():
 @app.get("/api/article", response_model=Article)
 async def get_article():
     """Get the current article"""
-    article = load_article()
-    if not article:
-        article = create_sample_article()
-        save_article(article)
-    return article
+    return get_or_create_current_article()
 
 
 @app.post("/api/article", response_model=Article)
 async def update_article(article: Article):
-    """Update the article"""
+    """Create a new article from manually entered sentences (e.g. the Upload tab), and make it current"""
+    sentences = []
     for sentence in article.sentences:
-        if not sentence.pinyin or sentence.pinyin.strip() == '':
-            sentence.pinyin = get_pinyin_for_text(sentence.chinese)
-        if not sentence.words:
-            sentence.words = segment_and_get_words(sentence.chinese)
-    
-    save_article(article)
-    return article
+        pinyin_text = sentence.pinyin.strip() if sentence.pinyin else ''
+        if not pinyin_text:
+            pinyin_text = get_pinyin_for_text(sentence.chinese)
+        words = sentence.words if sentence.words else segment_and_get_words(sentence.chinese)
+        sentences.append({
+            'chinese': sentence.chinese,
+            'pinyin': pinyin_text,
+            'translation': sentence.translation,
+            'words': [w.model_dump() for w in words],
+        })
+
+    article_id = create_article(article.title, article.level, sentences, source='manual')
+    return _db_article_to_model(get_article_by_id(article_id))
+
+
+class ArticleGenerateRequest(BaseModel):
+    text: str
+    level: Optional[str] = None
+
+
+@app.post("/api/article/generate", response_model=Article)
+async def generate_article(request: ArticleGenerateRequest):
+    """Generate a reading article from a pasted Chinese paragraph, using AI for translation only.
+
+    Sentence splitting, pinyin, and word segmentation are done locally (same as manual
+    article upload) so they stay accurate; AI is only asked to translate.
+    """
+    text = request.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="请输入中文段落")
+
+    settings_dict = load_settings()
+    if not settings_dict.get('apiKey'):
+        raise HTTPException(status_code=400, detail="请先在设置中配置 AI API Key")
+
+    settings = AISettings(
+        provider=settings_dict.get('provider', 'kimi'),
+        api_key=settings_dict.get('apiKey'),
+        model=settings_dict.get('model', 'kimi-latest')
+    )
+
+    raw_sentences = [s.strip() for s in re.split(r'(?<=[。！？])', text) if s.strip()]
+    if not raw_sentences:
+        raise HTTPException(status_code=400, detail="未能识别到有效的句子")
+
+    all_words: List[str] = []
+    seen_words = set()
+    for s in raw_sentences:
+        for w in jieba.cut(s):
+            w = w.strip()
+            if w and w not in seen_words:
+                seen_words.add(w)
+                all_words.append(w)
+
+    from ai_service import generate_article_translation
+    ai_result = generate_article_translation(raw_sentences, all_words, settings)
+    if not ai_result:
+        raise HTTPException(status_code=502, detail="AI 生成翻译失败，请检查 API Key 或稍后重试")
+
+    sentence_translations = ai_result.get('sentence_translations', {}) or {}
+    word_translations = ai_result.get('word_translations', {}) or {}
+
+    sentences = [
+        {
+            'chinese': s,
+            'pinyin': get_pinyin_for_text(s),
+            'translation': sentence_translations.get(s, ''),
+            'words': [w.model_dump() for w in segment_and_get_words(s, word_translations)],
+        }
+        for s in raw_sentences
+    ]
+
+    article_id = create_article(
+        ai_result.get('title') or text[:10],
+        request.level or ai_result.get('level') or 'intermediate',
+        sentences,
+        source='ai_generated'
+    )
+    return _db_article_to_model(get_article_by_id(article_id))
+
+
+@app.get("/api/articles", response_model=List[ArticleListItem])
+async def get_articles():
+    """List all saved articles (for a library/switcher UI)"""
+    return list_articles()
+
+
+@app.get("/api/articles/{article_id}", response_model=Article)
+async def get_article_detail(article_id: int):
+    """Get a single saved article by id"""
+    data = get_article_by_id(article_id)
+    if not data:
+        raise HTTPException(status_code=404, detail="文章不存在")
+    return _db_article_to_model(data)
+
+
+@app.post("/api/articles/{article_id}/select", response_model=Article)
+async def select_article(article_id: int):
+    """Mark an existing article as the current one shown on the Read page"""
+    if not set_current_article(article_id):
+        raise HTTPException(status_code=404, detail="文章不存在")
+    return _db_article_to_model(get_article_by_id(article_id))
+
+
+@app.delete("/api/articles/{article_id}")
+async def remove_article(article_id: int):
+    """Delete a saved article and all its sentences"""
+    if not delete_article(article_id):
+        raise HTTPException(status_code=404, detail="文章不存在")
+    return {"success": True}
+
+
+@app.put("/api/articles/{article_id}/sentences/{sentence_id}", response_model=Article)
+async def edit_article_sentence(article_id: int, sentence_id: int, request: SentenceUpdateRequest):
+    """Edit a sentence's Chinese text and translation; pinyin/word segmentation are regenerated"""
+    chinese = request.chinese.strip()
+    if not chinese:
+        raise HTTPException(status_code=400, detail="句子内容不能为空")
+
+    pinyin_text = get_pinyin_for_text(chinese)
+    words = [w.model_dump() for w in segment_and_get_words(chinese)]
+
+    updated = update_article_sentence(
+        sentence_id,
+        chinese=chinese,
+        pinyin=pinyin_text,
+        translation=request.translation.strip(),
+        words=words
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="句子不存在")
+
+    data = get_article_by_id(article_id)
+    if not data:
+        raise HTTPException(status_code=404, detail="文章不存在")
+    return _db_article_to_model(data)
+
+
+@app.delete("/api/articles/{article_id}/sentences/{sentence_id}", response_model=Article)
+async def remove_article_sentence(article_id: int, sentence_id: int):
+    """Delete a single sentence from an article"""
+    if not delete_article_sentence(sentence_id):
+        raise HTTPException(status_code=404, detail="句子不存在")
+
+    data = get_article_by_id(article_id)
+    if not data:
+        raise HTTPException(status_code=404, detail="文章不存在")
+    return _db_article_to_model(data)
 
 
 @app.get("/api/word/{word}", response_model=Word)
@@ -796,11 +973,17 @@ class DatabaseConfig(BaseModel):
     type: str = "sqlite"
     postgresql_url: str = ""
 
+class TTSConfig(BaseModel):
+    engine: str = "browser"
+    edge_voice: str = "zh-CN-XiaoxiaoNeural"
+    melotts_voice: str = "ZH"
+
 class SettingsResponse(BaseModel):
     provider: str
     apiKey: str
     model: str
     database: DatabaseConfig = DatabaseConfig()
+    tts: TTSConfig = TTSConfig()
 
 
 @app.get("/api/settings", response_model=SettingsResponse)
@@ -843,6 +1026,38 @@ async def test_settings_api():
     
     valid, message = test_api_key(settings)
     return {"valid": valid, "message": message}
+
+
+# ==================== TTS APIs ====================
+
+class TTSRequest(BaseModel):
+    text: str
+    engine: Optional[str] = None
+    voice: Optional[str] = None
+
+class TTSResponse(BaseModel):
+    audio_url: str
+
+
+@app.post("/api/tts/speak", response_model=TTSResponse)
+async def speak_text(request: TTSRequest):
+    """Synthesize speech for text using the configured (or requested) server-side TTS engine."""
+    settings_dict = load_settings()
+    tts_settings = settings_dict.get("tts", {})
+    engine = request.engine or tts_settings.get("engine", "browser")
+
+    if engine == "browser":
+        raise HTTPException(status_code=400, detail="Browser engine has no server-side audio")
+
+    voice = request.voice or (
+        tts_settings.get("edge_voice") if engine == "edge-tts" else tts_settings.get("melotts_voice")
+    )
+
+    try:
+        audio_url = await synthesize_tts(request.text, engine, voice)
+        return TTSResponse(audio_url=audio_url)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 # ==================== Word Management APIs ====================

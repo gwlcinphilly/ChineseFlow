@@ -1610,3 +1610,242 @@ def get_user_learning_stats(user_id: int) -> Dict:
         'average_proficiency': round(avg_proficiency, 1) if avg_proficiency else 0,
         'recent_activity': recent
     }
+
+
+# ==================== Articles (reading practice) ====================
+
+def _row_to_sentence_dict(row) -> Dict:
+    """Convert an article_sentences row into the dict shape the API returns."""
+    raw_words = row['words']
+    try:
+        words = json.loads(raw_words) if raw_words else []
+    except (TypeError, json.JSONDecodeError):
+        words = []
+    return {
+        'id': row['id'],
+        'chinese': row['chinese'],
+        'pinyin': row['pinyin'] or '',
+        'translation': row['translation'] or '',
+        'words': words,
+    }
+
+
+def create_article(title: str, level: str, sentences: List[Dict], source: str = 'manual') -> int:
+    """Create a new article with its sentences and mark it as the current one.
+
+    `sentences` items are dicts with chinese/pinyin/translation/words (words already
+    segmented and translated by the caller - this function only persists them).
+    """
+    conn = get_db()
+    cursor = conn.cursor()
+    try:
+        db_type = get_db_type()
+        cursor.execute("UPDATE articles SET is_current = FALSE")
+
+        if db_type == 'postgresql':
+            cursor.execute("""
+                INSERT INTO articles (title, level, source, is_current)
+                VALUES (?, ?, ?, TRUE)
+                RETURNING id
+            """, (title, level, source))
+            article_id = cursor.fetchone()['id']
+        else:
+            cursor.execute("""
+                INSERT INTO articles (title, level, source, is_current)
+                VALUES (?, ?, ?, 1)
+            """, (title, level, source))
+            article_id = cursor.lastrowid
+
+        for i, s in enumerate(sentences):
+            words_json = json.dumps(s.get('words', []), ensure_ascii=False)
+            cursor.execute("""
+                INSERT INTO article_sentences
+                    (article_id, sentence_order, chinese, pinyin, translation, words)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (article_id, i + 1, s['chinese'], s.get('pinyin', ''),
+                  s.get('translation', ''), words_json))
+
+        conn.commit()
+        return article_id
+    except Exception as e:
+        print(f"Error creating article: {e}")
+        conn.rollback()
+        return 0
+    finally:
+        conn.close()
+
+
+def get_article_by_id(article_id: int) -> Optional[Dict]:
+    """Get a single article with its ordered sentences."""
+    conn = get_db()
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT * FROM articles WHERE id = ?", (article_id,))
+    article_row = cursor.fetchone()
+    if not article_row:
+        conn.close()
+        return None
+
+    cursor.execute("""
+        SELECT * FROM article_sentences WHERE article_id = ? ORDER BY sentence_order ASC
+    """, (article_id,))
+    sentence_rows = cursor.fetchall()
+    conn.close()
+
+    return {
+        'id': article_row['id'],
+        'title': article_row['title'],
+        'level': article_row['level'],
+        'source': article_row['source'],
+        'sentences': [_row_to_sentence_dict(r) for r in sentence_rows],
+    }
+
+
+def get_current_article() -> Optional[Dict]:
+    """Get the article marked current, falling back to the most recently created one."""
+    conn = get_db()
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT id FROM articles WHERE is_current = TRUE ORDER BY created_at DESC LIMIT 1")
+    row = cursor.fetchone()
+    if not row:
+        cursor.execute("SELECT id FROM articles ORDER BY created_at DESC LIMIT 1")
+        row = cursor.fetchone()
+    conn.close()
+
+    if not row:
+        return None
+    return get_article_by_id(row['id'])
+
+
+def list_articles() -> List[Dict]:
+    """List all saved articles with metadata for a picker/library UI."""
+    conn = get_db()
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        SELECT a.id, a.title, a.level, a.source, a.is_current, a.created_at,
+               COUNT(s.id) as sentence_count
+        FROM articles a
+        LEFT JOIN article_sentences s ON s.article_id = a.id
+        GROUP BY a.id, a.title, a.level, a.source, a.is_current, a.created_at
+        ORDER BY a.created_at DESC
+    """)
+    rows = cursor.fetchall()
+    conn.close()
+
+    return [{
+        'id': r['id'],
+        'title': r['title'],
+        'level': r['level'],
+        'source': r['source'],
+        'is_current': bool(r['is_current']),
+        'created_at': _format_datetime(r['created_at']),
+        'sentence_count': r['sentence_count'],
+    } for r in rows]
+
+
+def set_current_article(article_id: int) -> bool:
+    """Mark one article as current, unmarking all others."""
+    conn = get_db()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM articles WHERE id = ?", (article_id,))
+        if not cursor.fetchone():
+            return False
+
+        cursor.execute("UPDATE articles SET is_current = FALSE")
+        cursor.execute("UPDATE articles SET is_current = TRUE WHERE id = ?", (article_id,))
+        conn.commit()
+        return True
+    except Exception as e:
+        print(f"Error setting current article: {e}")
+        conn.rollback()
+        return False
+    finally:
+        conn.close()
+
+
+def delete_article(article_id: int) -> bool:
+    """Delete an article and its sentences. If it was current, promote the newest remaining one."""
+    conn = get_db()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT is_current FROM articles WHERE id = ?", (article_id,))
+        row = cursor.fetchone()
+        if not row:
+            return False
+        was_current = bool(row['is_current'])
+
+        cursor.execute("DELETE FROM articles WHERE id = ?", (article_id,))
+
+        if was_current:
+            cursor.execute("SELECT id FROM articles ORDER BY created_at DESC LIMIT 1")
+            next_row = cursor.fetchone()
+            if next_row:
+                cursor.execute("UPDATE articles SET is_current = TRUE WHERE id = ?", (next_row['id'],))
+
+        conn.commit()
+        return True
+    except Exception as e:
+        print(f"Error deleting article: {e}")
+        conn.rollback()
+        return False
+    finally:
+        conn.close()
+
+
+def update_article_sentence(sentence_id: int, chinese: str = None, pinyin: str = None,
+                             translation: str = None, words: Optional[List[Dict]] = None) -> bool:
+    """Update one sentence's text/pinyin/translation/words in place."""
+    conn = get_db()
+    cursor = conn.cursor()
+    try:
+        set_clauses = []
+        values = []
+        if chinese is not None:
+            set_clauses.append("chinese = ?")
+            values.append(chinese)
+        if pinyin is not None:
+            set_clauses.append("pinyin = ?")
+            values.append(pinyin)
+        if translation is not None:
+            set_clauses.append("translation = ?")
+            values.append(translation)
+        if words is not None:
+            set_clauses.append("words = ?")
+            values.append(json.dumps(words, ensure_ascii=False))
+
+        if not set_clauses:
+            return False
+
+        values.append(sentence_id)
+        cursor.execute(f"""
+            UPDATE article_sentences
+            SET {', '.join(set_clauses)}, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+        """, values)
+        conn.commit()
+        return cursor.rowcount > 0
+    except Exception as e:
+        print(f"Error updating article sentence: {e}")
+        conn.rollback()
+        return False
+    finally:
+        conn.close()
+
+
+def delete_article_sentence(sentence_id: int) -> bool:
+    """Delete a single sentence from an article."""
+    conn = get_db()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("DELETE FROM article_sentences WHERE id = ?", (sentence_id,))
+        conn.commit()
+        return cursor.rowcount > 0
+    except Exception as e:
+        print(f"Error deleting article sentence: {e}")
+        conn.rollback()
+        return False
+    finally:
+        conn.close()

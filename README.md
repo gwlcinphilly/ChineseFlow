@@ -45,6 +45,7 @@ Then open: **http://localhost:5173**
 - **[QUICK_START.md](QUICK_START.md)** - Complete user guide with troubleshooting
 - **[FEATURES_DEMO.md](FEATURES_DEMO.md)** - How to test each feature
 - **[CUSTOMIZATION.md](CUSTOMIZATION.md)** - How to customize and extend
+- **[TTS_OPTIONS.md](TTS_OPTIONS.md)** - Chinese reading engines (browser / Edge TTS / self-hosted MeloTTS) and how to switch
 - **[PROJECT_SUMMARY.md](PROJECT_SUMMARY.md)** - Technical overview
 
 ## 🎯 System Requirements

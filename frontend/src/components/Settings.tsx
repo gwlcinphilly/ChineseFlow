@@ -4,14 +4,25 @@ import { api } from '../api';
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api';
 
 interface AISettings {
-  provider: 'kimi' | 'openrouter' | 'openai' | 'siliconflow';
+  provider: 'minimax';
   apiKey: string;
   model: string;
   database?: {
     type: 'sqlite' | 'postgresql';
     postgresql_url?: string;
   };
+  tts?: {
+    engine: 'browser' | 'edge-tts' | 'melotts';
+    edge_voice: string;
+    melotts_voice: string;
+  };
 }
+
+const EDGE_TTS_VOICES = [
+  { id: 'zh-CN-XiaoxiaoNeural', label: '晓晓（女声）' },
+  { id: 'zh-CN-YunxiNeural', label: '云希（男声）' },
+  { id: 'zh-CN-XiaoyiNeural', label: '晓伊（女声）' },
+];
 
 interface User {
   id: number;
@@ -22,32 +33,20 @@ interface User {
 }
 
 const DEFAULT_SETTINGS: AISettings = {
-  provider: 'kimi',
+  provider: 'minimax',
   apiKey: '',
-  model: 'kimi-latest',
+  model: 'MiniMax-M2',
+  tts: {
+    engine: 'browser',
+    edge_voice: 'zh-CN-XiaoxiaoNeural',
+    melotts_voice: 'ZH',
+  },
 };
 
-const KIMI_MODELS = [
-  { value: 'kimi-latest', label: 'Kimi Latest (推荐)' },
-  { value: 'kimi-k2-0711-preview', label: 'Kimi K2 (0711 Preview)' },
-  { value: 'kimi-k2.5', label: 'Kimi K2.5' },
-];
-
-const OPENROUTER_MODELS = [
-  { value: 'anthropic/claude-3-opus', label: 'Claude 3 Opus' },
-  { value: 'anthropic/claude-3-sonnet', label: 'Claude 3 Sonnet' },
-  { value: 'openai/gpt-4o', label: 'GPT-4o' },
-];
-
-const OPENAI_MODELS = [
-  { value: 'gpt-4o', label: 'GPT-4o (图片生成支持 DALL-E 3)' },
-  { value: 'gpt-4o-mini', label: 'GPT-4o Mini' },
-];
-
-const SILICONFLOW_MODELS = [
-  { value: 'Qwen/Qwen2.5-7B-Instruct', label: 'Qwen2.5-7B (免费额度)' },
-  { value: 'deepseek-ai/DeepSeek-V2.5', label: 'DeepSeek-V2.5' },
-  { value: 'THUDM/glm-4-9b-chat', label: 'GLM-4-9B' },
+const MINIMAX_MODELS = [
+  { value: 'MiniMax-M2', label: 'MiniMax-M2 (推荐)' },
+  { value: 'MiniMax-M2.5', label: 'MiniMax-M2.5' },
+  { value: 'MiniMax-M3', label: 'MiniMax-M3 (最新, 1M 上下文)' },
 ];
 
 // AI Prompts for reference
@@ -361,51 +360,9 @@ export function Settings() {
             {/* Provider */}
             <div className="mb-5">
               <label className="block text-sm font-medium mb-2">AI 提供商</label>
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  onClick={() => setSettings({ ...settings, provider: 'kimi' })}
-                  className={`p-3 rounded-lg border-2 text-left transition-all ${
-                    settings.provider === 'kimi'
-                      ? 'border-amber-500 bg-amber-50 dark:bg-amber-900/20'
-                      : 'border-stone-200 dark:border-stone-700'
-                  }`}
-                >
-                  <div className="font-medium">Kimi</div>
-                  <div className="text-xs text-stone-500">月之暗面 Moonshot</div>
-                </button>
-                <button
-                  onClick={() => setSettings({ ...settings, provider: 'openrouter' })}
-                  className={`p-3 rounded-lg border-2 text-left transition-all ${
-                    settings.provider === 'openrouter'
-                      ? 'border-amber-500 bg-amber-50 dark:bg-amber-900/20'
-                      : 'border-stone-200 dark:border-stone-700'
-                  }`}
-                >
-                  <div className="font-medium">OpenRouter</div>
-                  <div className="text-xs text-stone-500">多模型聚合平台</div>
-                </button>
-                <button
-                  onClick={() => setSettings({ ...settings, provider: 'openai' })}
-                  className={`p-3 rounded-lg border-2 text-left transition-all ${
-                    settings.provider === 'openai'
-                      ? 'border-amber-500 bg-amber-50 dark:bg-amber-900/20'
-                      : 'border-stone-200 dark:border-stone-700'
-                  }`}
-                >
-                  <div className="font-medium">OpenAI 🎨</div>
-                  <div className="text-xs text-stone-500">DALL-E 3 图片生成</div>
-                </button>
-                <button
-                  onClick={() => setSettings({ ...settings, provider: 'siliconflow' })}
-                  className={`p-3 rounded-lg border-2 text-left transition-all ${
-                    settings.provider === 'siliconflow'
-                      ? 'border-amber-500 bg-amber-50 dark:bg-amber-900/20'
-                      : 'border-stone-200 dark:border-stone-700'
-                  }`}
-                >
-                  <div className="font-medium">硅基流动 🇨🇳</div>
-                  <div className="text-xs text-stone-500">国内, 便宜, Flux 图片</div>
-                </button>
+              <div className="p-3 rounded-lg border-2 border-amber-500 bg-amber-50 dark:bg-amber-900/20">
+                <div className="font-medium">MiniMax</div>
+                <div className="text-xs text-stone-500">MiniMax AI (M2 系列)</div>
               </div>
             </div>
 
@@ -416,38 +373,16 @@ export function Settings() {
                 type="password"
                 value={settings.apiKey}
                 onChange={(e) => setSettings({ ...settings, apiKey: e.target.value })}
-                placeholder={settings.provider === 'kimi' ? 'sk-...' : 'sk-or-...'}
+                placeholder="sk-cp-..."
                 className="input"
               />
               <div className="mt-3 p-3 bg-stone-50 dark:bg-stone-800 rounded-lg text-xs">
                 <p className="font-medium mb-1">💡 如何获取 API Key</p>
-                {settings.provider === 'kimi' ? (
-                  <ol className="list-decimal list-inside space-y-1 text-stone-600 dark:text-stone-400">
-                    <li>访问 platform.moonshot.ai</li>
-                    <li>登录后进入「API Key 管理」</li>
-                    <li>创建 API Key 并复制</li>
-                  </ol>
-                ) : settings.provider === 'openai' ? (
-                  <ol className="list-decimal list-inside space-y-1 text-stone-600 dark:text-stone-400">
-                    <li>访问 platform.openai.com/api-keys</li>
-                    <li>登录 OpenAI 账户</li>
-                    <li>创建新的 API Key</li>
-                    <li>💡 支持 DALL-E 3 图片生成！</li>
-                  </ol>
-                ) : settings.provider === 'siliconflow' ? (
-                  <ol className="list-decimal list-inside space-y-1 text-stone-600 dark:text-stone-400">
-                    <li>访问 cloud.siliconflow.cn</li>
-                    <li>注册/登录账户</li>
-                    <li>进入「API 密钥」创建 Key</li>
-                    <li>💡 新用户有免费额度！图片 ~¥0.01/张</li>
-                  </ol>
-                ) : (
-                  <ol className="list-decimal list-inside space-y-1 text-stone-600 dark:text-stone-400">
-                    <li>访问 openrouter.ai/keys</li>
-                    <li>注册/登录账户</li>
-                    <li>创建新的 API Key</li>
-                  </ol>
-                )}
+                <ol className="list-decimal list-inside space-y-1 text-stone-600 dark:text-stone-400">
+                  <li>访问 platform.minimax.io</li>
+                  <li>登录后进入「API Keys」</li>
+                  <li>创建 API Key 并复制</li>
+                </ol>
               </div>
             </div>
 
@@ -459,9 +394,7 @@ export function Settings() {
                 onChange={(e) => setSettings({ ...settings, model: e.target.value })}
                 className="input"
               >
-                {(settings.provider === 'kimi' ? KIMI_MODELS : 
-                settings.provider === 'openai' ? OPENAI_MODELS : 
-                settings.provider === 'siliconflow' ? SILICONFLOW_MODELS : OPENROUTER_MODELS).map(m => (
+                {MINIMAX_MODELS.map(m => (
                   <option key={m.value} value={m.value}>{m.label}</option>
                 ))}
               </select>
@@ -547,6 +480,85 @@ export function Settings() {
                     输入 Neon 或其他 PostgreSQL 服务的连接字符串
                   </p>
                 </div>
+              )}
+            </div>
+
+            {/* TTS Engine Configuration */}
+            <div className="mt-6 pt-6 border-t border-stone-200 dark:border-stone-700">
+              <h3 className="text-sm font-semibold mb-3 flex items-center gap-2">
+                <span>🔊</span> 朗读引擎
+              </h3>
+
+              <div className="mb-4">
+                <label className="block text-sm font-medium mb-2">文章朗读使用</label>
+                <div className="flex gap-3">
+                  <button
+                    onClick={() => setSettings({
+                      ...settings,
+                      tts: { ...DEFAULT_SETTINGS.tts!, ...settings.tts, engine: 'browser' }
+                    })}
+                    className={`flex-1 p-3 rounded-lg border-2 text-left transition-all ${
+                      settings.tts?.engine === 'browser' || !settings.tts?.engine
+                        ? 'border-amber-500 bg-amber-50 dark:bg-amber-900/20'
+                        : 'border-stone-200 dark:border-stone-700'
+                    }`}
+                  >
+                    <div className="font-medium">浏览器默认</div>
+                    <div className="text-xs text-stone-500">系统自带语音</div>
+                  </button>
+                  <button
+                    onClick={() => setSettings({
+                      ...settings,
+                      tts: { ...DEFAULT_SETTINGS.tts!, ...settings.tts, engine: 'edge-tts' }
+                    })}
+                    className={`flex-1 p-3 rounded-lg border-2 text-left transition-all ${
+                      settings.tts?.engine === 'edge-tts'
+                        ? 'border-amber-500 bg-amber-50 dark:bg-amber-900/20'
+                        : 'border-stone-200 dark:border-stone-700'
+                    }`}
+                  >
+                    <div className="font-medium">Edge TTS</div>
+                    <div className="text-xs text-stone-500">免费云端神经语音</div>
+                  </button>
+                  <button
+                    onClick={() => setSettings({
+                      ...settings,
+                      tts: { ...DEFAULT_SETTINGS.tts!, ...settings.tts, engine: 'melotts' }
+                    })}
+                    className={`flex-1 p-3 rounded-lg border-2 text-left transition-all ${
+                      settings.tts?.engine === 'melotts'
+                        ? 'border-amber-500 bg-amber-50 dark:bg-amber-900/20'
+                        : 'border-stone-200 dark:border-stone-700'
+                    }`}
+                  >
+                    <div className="font-medium">MeloTTS 本地</div>
+                    <div className="text-xs text-stone-500">自托管，服务器运行</div>
+                  </button>
+                </div>
+              </div>
+
+              {settings.tts?.engine === 'edge-tts' && (
+                <div className="mb-4">
+                  <label className="block text-sm font-medium mb-2">Edge TTS 语音</label>
+                  <select
+                    value={settings.tts?.edge_voice || 'zh-CN-XiaoxiaoNeural'}
+                    onChange={(e) => setSettings({
+                      ...settings,
+                      tts: { ...DEFAULT_SETTINGS.tts!, ...settings.tts, edge_voice: e.target.value }
+                    })}
+                    className="input text-sm"
+                  >
+                    {EDGE_TTS_VOICES.map((voice) => (
+                      <option key={voice.id} value={voice.id}>{voice.label}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {settings.tts?.engine === 'melotts' && (
+                <p className="text-xs text-stone-500">
+                  使用镜像服务器上自托管的 MeloTTS 中文模型朗读（无需 API Key）。
+                </p>
               )}
             </div>
 

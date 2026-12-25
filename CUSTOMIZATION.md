@@ -157,6 +157,11 @@ Or even `text-4xl` for very large text.
 
 ## 🔊 Speech Settings
 
+> ChineseFlow can also read text aloud with two better-than-browser engines
+> (Edge TTS and self-hosted MeloTTS), switchable from **Settings → 朗读引擎** without
+> editing any code — see `TTS_OPTIONS.md` for a full comparison. The tweaks below
+> only apply to the 浏览器默认 (browser) engine.
+
 ### Adjusting Speech Rate
 
 Edit `frontend/src/hooks/useSpeechSynthesis.ts`:

@@ -2,12 +2,13 @@
 AI Service for generating character content and images using LLM APIs
 """
 import json
+import re
 import requests
 import base64
 import urllib.parse
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Optional, Any, Tuple
+from typing import Dict, List, Optional, Any, Tuple
 from pydantic import BaseModel
 from image_generator import generate_simple_image
 
@@ -128,6 +129,8 @@ def generate_character_content(character: str, settings: AISettings) -> Optional
             return _call_openai(system_prompt, user_prompt, settings)
         elif settings.provider == 'siliconflow':
             return _call_siliconflow(system_prompt, user_prompt, settings)
+        elif settings.provider == 'minimax':
+            return _call_minimax(system_prompt, user_prompt, settings)
         else:
             raise ValueError(f"Unknown provider: {settings.provider}")
     except Exception as e:
@@ -287,16 +290,56 @@ def _call_siliconflow(system_prompt: str, user_prompt: str, settings: AISettings
         return None
 
 
+def _call_minimax(system_prompt: str, user_prompt: str, settings: AISettings) -> Optional[CharacterContent]:
+    """Call MiniMax API (OpenAI-compatible endpoint)"""
+    url = "https://api.minimax.io/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {settings.api_key}",
+        "Content-Type": "application/json"
+    }
+    data = {
+        "model": settings.model or "MiniMax-M2",
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt}
+        ],
+        "temperature": 0.7,
+    }
+
+    try:
+        print(f"Calling MiniMax API with model: {settings.model or 'MiniMax-M2'}")
+        response = requests.post(url, headers=headers, json=data, timeout=60)
+        response.raise_for_status()
+
+        result = response.json()
+        content = result['choices'][0]['message']['content']
+
+        print(f"Received content length: {len(content)}")
+        return _parse_content(content)
+    except Exception as e:
+        print(f"Error in _call_minimax: {e}")
+        import traceback
+        traceback.print_exc()
+        return None
+
+
+def _strip_thinking_block(content: str) -> str:
+    """Strip <think>...</think> reasoning blocks that some models (e.g. MiniMax) prepend to responses"""
+    return re.sub(r'<think>.*?</think>', '', content, flags=re.DOTALL).strip()
+
+
 def _parse_content(content: str) -> Optional[CharacterContent]:
     """Parse AI response content into CharacterContent"""
     print(f"Parsing content: {content[:200]}...")
-    
+
+    content = _strip_thinking_block(content)
+
     # Try to extract JSON from markdown code block if present
     if "```json" in content:
         content = content.split("```json")[1].split("```")[0]
     elif "```" in content:
         content = content.split("```")[1].split("```")[0]
-    
+
     content = content.strip()
     
     try:
@@ -304,6 +347,106 @@ def _parse_content(content: str) -> Optional[CharacterContent]:
         return CharacterContent(**data)
     except json.JSONDecodeError as e:
         print(f"Failed to parse JSON: {e}")
+        print(f"Content: {content}")
+        return None
+
+
+def _call_llm_raw(system_prompt: str, user_prompt: str, settings: AISettings) -> Optional[str]:
+    """Call the configured LLM provider and return the raw text response (no CharacterContent parsing)."""
+    provider_config = {
+        'kimi': ("https://api.moonshot.ai/v1/chat/completions", {}, None),
+        'openrouter': (
+            "https://openrouter.ai/api/v1/chat/completions",
+            {"HTTP-Referer": "http://localhost:5173", "X-Title": "Chinese Learning App"},
+            None,
+        ),
+        'openai': ("https://api.openai.com/v1/chat/completions", {}, "gpt-4o"),
+        'siliconflow': (
+            "https://api.siliconflow.cn/v1/chat/completions",
+            {},
+            "Qwen/Qwen2.5-7B-Instruct",
+        ),
+        'minimax': ("https://api.minimax.io/v1/chat/completions", {}, "MiniMax-M2"),
+    }
+
+    if settings.provider not in provider_config:
+        raise ValueError(f"Unknown provider: {settings.provider}")
+
+    url, extra_headers, default_model = provider_config[settings.provider]
+    headers = {
+        "Authorization": f"Bearer {settings.api_key}",
+        "Content-Type": "application/json",
+        **extra_headers,
+    }
+    data = {
+        "model": settings.model or default_model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0.7,
+    }
+
+    response = requests.post(url, headers=headers, json=data, timeout=60)
+    response.raise_for_status()
+    result = response.json()
+    return result['choices'][0]['message']['content']
+
+
+def generate_article_translation(
+    sentences: List[str], words: List[str], settings: AISettings
+) -> Optional[Dict]:
+    """Use AI to generate a title, level, and English translations for a pasted Chinese paragraph.
+
+    Sentence splitting and word segmentation are done locally (jieba/pypinyin) before
+    calling this function, so the AI only needs to translate — it doesn't re-segment,
+    keeping the returned translations keyed on the exact strings the app already has.
+    """
+    system_prompt = """你是中文教学专家，正在为中文学习者准备阅读材料。
+给定分好的句子列表和词语列表，请生成：
+1. 一个简短的文章标题（10字以内）
+2. 难度级别：beginner/intermediate/advanced 之一
+3. 每个句子的自然英文翻译
+4. 每个词语的简明英文释义
+
+请严格按以下JSON格式返回（不要包含任何其他文字，且键必须与原句子/词语完全一致）：
+{
+    "title": "标题",
+    "level": "beginner",
+    "sentence_translations": {"句子原文": "英文翻译"},
+    "word_translations": {"词语": "英文释义"}
+}"""
+
+    user_prompt = (
+        "句子列表：\n"
+        + "\n".join(f"{i + 1}. {s}" for i, s in enumerate(sentences))
+        + "\n\n词语列表：\n"
+        + "、".join(words)
+    )
+
+    try:
+        content = _call_llm_raw(system_prompt, user_prompt, settings)
+    except Exception as e:
+        print(f"Error calling LLM for article translation: {e}")
+        import traceback
+        traceback.print_exc()
+        return None
+
+    if not content:
+        return None
+
+    content = _strip_thinking_block(content)
+
+    if "```json" in content:
+        content = content.split("```json")[1].split("```")[0]
+    elif "```" in content:
+        content = content.split("```")[1].split("```")[0]
+    content = content.strip()
+
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError as e:
+        print(f"Failed to parse article translation JSON: {e}")
         print(f"Content: {content}")
         return None
 
@@ -597,16 +740,44 @@ def test_api_key(settings: AISettings) -> tuple[bool, str]:
             headers = {
                 "Authorization": f"Bearer {settings.api_key}",
             }
-            
+
             response = requests.get(url, headers=headers, timeout=10)
-            
+
             if response.status_code == 200:
                 return True, "API Key 有效 - 支持 Flux 图片生成！"
             elif response.status_code == 401:
                 return False, "API Key 无效或已过期"
             else:
                 return False, f"API 返回错误: {response.status_code}"
-                
+
+        elif settings.provider == 'minimax':
+            # MiniMax has no lightweight key-check endpoint; use a minimal chat completion call
+            url = "https://api.minimax.io/v1/chat/completions"
+            headers = {
+                "Authorization": f"Bearer {settings.api_key}",
+                "Content-Type": "application/json",
+            }
+            data = {
+                "model": settings.model or "MiniMax-M2",
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 1,
+            }
+
+            response = requests.post(url, headers=headers, json=data, timeout=10)
+
+            if response.status_code == 200:
+                return True, "API Key 有效"
+            elif response.status_code in (401, 403):
+                return False, "API Key 无效或已过期"
+            elif response.status_code == 429:
+                try:
+                    msg = response.json().get('error', {}).get('message', '')
+                except Exception:
+                    msg = ''
+                return False, f"账户余额不足或触发限流: {msg}" if msg else "账户余额不足或触发限流"
+            else:
+                return False, f"API 返回错误: {response.status_code}"
+
         else:
             return False, f"未知的提供商: {settings.provider}"
             

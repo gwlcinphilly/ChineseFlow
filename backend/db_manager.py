@@ -1,6 +1,8 @@
 """
-Database Manager - PostgreSQL Primary (Neon)
-All environments (local, mirror, production) use Neon PostgreSQL
+Database Manager - PostgreSQL Primary
+Local dev connects directly to Neon via DATABASE_URL. The mirror-hosted production
+deployment points DATABASE_URL at the local door-db Postgres instead, with Neon kept
+as a fallback via NEON_DATABASE_URL (see get_fallback_postgres_url).
 """
 import os
 import sqlite3
@@ -26,7 +28,7 @@ def get_db_type() -> str:
 
 
 def get_postgres_url() -> Optional[str]:
-    """Get PostgreSQL connection URL
+    """Get the primary PostgreSQL connection URL
     Priority:
     1. DATABASE_URL environment variable
     2. Settings file (for backward compatibility)
@@ -48,6 +50,16 @@ def get_postgres_url() -> Optional[str]:
         pass
 
     return None
+
+
+def get_fallback_postgres_url() -> Optional[str]:
+    """Get the fallback (Neon) PostgreSQL URL, used when the primary connection fails.
+
+    Only set on the mirror-hosted production deployment, where DATABASE_URL points at
+    the local door-db Postgres and NEON_DATABASE_URL points at Neon as a backup. Local
+    dev doesn't set this, so it has no effect there - DATABASE_URL (Neon) is the only URL.
+    """
+    return os.getenv('NEON_DATABASE_URL')
 
 
 class PostgresCursorWrapper:
@@ -104,8 +116,20 @@ def get_db():
         url = get_postgres_url()
         if not url:
             raise RuntimeError("PostgreSQL URL not configured in settings")
-        
-        conn = psycopg2.connect(url)
+
+        # connect_timeout is critical: without it, a stalled connection attempt (network
+        # hiccup, Neon cold-start, connection limit) can hang forever. Since routes are
+        # async def but this call is blocking, an unbounded hang here freezes the entire
+        # app for every user, not just the request that triggered it.
+        try:
+            conn = psycopg2.connect(url, connect_timeout=10)
+        except psycopg2.OperationalError as primary_error:
+            fallback_url = get_fallback_postgres_url()
+            if not fallback_url:
+                raise
+            print(f"Primary database connection failed ({primary_error}); falling back to Neon")
+            conn = psycopg2.connect(fallback_url, connect_timeout=10)
+
         # Use RealDictCursor for dictionary-like access
         conn.cursor_factory = RealDictCursor
         return PostgresConnectionWrapper(conn)
@@ -273,6 +297,34 @@ def init_postgres_tables(cursor):
             character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
             added_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(user_id, character_id)
+        )
+    """)
+
+    # Articles - reading practice paragraphs (manual upload, AI generated, or seed sample)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS articles (
+            id SERIAL PRIMARY KEY,
+            title TEXT NOT NULL,
+            level TEXT NOT NULL DEFAULT 'intermediate',
+            source TEXT DEFAULT 'manual',
+            is_current BOOLEAN DEFAULT FALSE,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    # Article sentences - ordered sentences belonging to an article
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS article_sentences (
+            id SERIAL PRIMARY KEY,
+            article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+            sentence_order INTEGER NOT NULL,
+            chinese TEXT NOT NULL,
+            pinyin TEXT,
+            translation TEXT,
+            words TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
 
@@ -464,5 +516,34 @@ def _init_sqlite_tables(cursor):
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
             FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE,
             UNIQUE(user_id, character_id)
+        )
+    """)
+
+    # Articles - reading practice paragraphs (manual upload, AI generated, or seed sample)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS articles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            level TEXT NOT NULL DEFAULT 'intermediate',
+            source TEXT DEFAULT 'manual',
+            is_current BOOLEAN DEFAULT FALSE,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    # Article sentences - ordered sentences belonging to an article
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS article_sentences (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            article_id INTEGER NOT NULL,
+            sentence_order INTEGER NOT NULL,
+            chinese TEXT NOT NULL,
+            pinyin TEXT,
+            translation TEXT,
+            words TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (article_id) REFERENCES articles(id) ON DELETE CASCADE
         )
     """)

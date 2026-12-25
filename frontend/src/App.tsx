@@ -154,7 +154,7 @@ function App() {
           <div className="animate-fade-in">
             {activeTab === 'characters' && <CharacterLearning />}
             {activeTab === 'words' && <WordLearning />}
-            {activeTab === 'read' && <ArticleReader article={article} />}
+            {activeTab === 'read' && <ArticleReader article={article} onArticleChanged={loadArticle} />}
             {activeTab === 'upload' && <ArticleUpload onArticleUploaded={handleArticleUploaded} />}
             {activeTab === 'quiz' && <Quiz article={article} />}
             {activeTab === 'progress' && <ProgressTracker />}

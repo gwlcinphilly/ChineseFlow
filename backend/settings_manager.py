@@ -8,12 +8,17 @@ from typing import Dict, Optional
 SETTINGS_FILE = Path(__file__).parent / "data" / "settings.json"
 
 DEFAULT_SETTINGS = {
-    "provider": "kimi",
+    "provider": "minimax",
     "apiKey": "",  # User should fill this in
-    "model": "kimi-latest",
+    "model": "MiniMax-M2",
     "database": {
         "type": "sqlite",  # sqlite or postgresql
         "postgresql_url": ""  # PostgreSQL connection URL
+    },
+    "tts": {
+        "engine": "browser",  # browser | edge-tts | melotts
+        "edge_voice": "zh-CN-XiaoxiaoNeural",
+        "melotts_voice": "ZH"
     }
 }
 

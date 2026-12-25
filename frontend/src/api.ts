@@ -1,19 +1,30 @@
-import type { 
-  Article, ProgressSession, Word, 
+import type {
+  Article, ArticleListItem, ProgressSession, Word,
   Character, CharacterListItem, LearningStats,
   AISettings, AIGenerateResponse, WordItem,
-  User, UserWordProgress, LearnedWord, ReadingHistory, 
+  User, UserWordProgress, LearnedWord, ReadingHistory,
   ReadingWord, ReadingStats, UserAddedCharacter, UserStats
 } from './types';
 
 // Use environment variable for API URL, fallback to localhost for development
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api';
+// Backend origin without the trailing /api - needed to resolve relative URLs the
+// backend returns for statically-served files (e.g. /media/tts/... audio clips),
+// which are served by the FastAPI app itself, not the frontend's own dev server.
+const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
+
+async function parseOrThrow<T>(response: Response, fallbackMessage: string): Promise<T> {
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw new Error(error?.detail || fallbackMessage);
+  }
+  return response.json();
+}
 
 export const api = {
   async getArticle(): Promise<Article> {
     const response = await fetch(`${API_BASE_URL}/article`);
-    if (!response.ok) throw new Error('Failed to fetch article');
-    return response.json();
+    return parseOrThrow(response, 'Failed to fetch article');
   },
 
   async updateArticle(article: Article): Promise<Article> {
@@ -22,8 +33,56 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(article),
     });
-    if (!response.ok) throw new Error('Failed to update article');
-    return response.json();
+    return parseOrThrow(response, 'Failed to update article');
+  },
+
+  async generateArticle(text: string): Promise<Article> {
+    const response = await fetch(`${API_BASE_URL}/article/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+    return parseOrThrow(response, 'Failed to generate article');
+  },
+
+  async listArticles(): Promise<ArticleListItem[]> {
+    const response = await fetch(`${API_BASE_URL}/articles`);
+    return parseOrThrow(response, 'Failed to list articles');
+  },
+
+  async selectArticle(articleId: number): Promise<Article> {
+    const response = await fetch(`${API_BASE_URL}/articles/${articleId}/select`, {
+      method: 'POST',
+    });
+    return parseOrThrow(response, 'Failed to select article');
+  },
+
+  async deleteArticle(articleId: number): Promise<void> {
+    const response = await fetch(`${API_BASE_URL}/articles/${articleId}`, {
+      method: 'DELETE',
+    });
+    await parseOrThrow(response, 'Failed to delete article');
+  },
+
+  async updateArticleSentence(
+    articleId: number,
+    sentenceId: number,
+    chinese: string,
+    translation: string
+  ): Promise<Article> {
+    const response = await fetch(`${API_BASE_URL}/articles/${articleId}/sentences/${sentenceId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chinese, translation }),
+    });
+    return parseOrThrow(response, 'Failed to update sentence');
+  },
+
+  async deleteArticleSentence(articleId: number, sentenceId: number): Promise<Article> {
+    const response = await fetch(`${API_BASE_URL}/articles/${articleId}/sentences/${sentenceId}`, {
+      method: 'DELETE',
+    });
+    return parseOrThrow(response, 'Failed to delete sentence');
   },
 
   async getWordInfo(word: string): Promise<Word> {
@@ -128,6 +187,18 @@ export const api = {
     });
     if (!response.ok) throw new Error('Failed to test settings');
     return response.json();
+  },
+
+  // ==================== TTS APIs ====================
+  async speak(text: string, engine?: string, voice?: string): Promise<{ audio_url: string }> {
+    const response = await fetch(`${API_BASE_URL}/tts/speak`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, engine, voice }),
+    });
+    if (!response.ok) throw new Error('Failed to synthesize speech');
+    const data: { audio_url: string } = await response.json();
+    return { audio_url: `${API_ORIGIN}${data.audio_url}` };
   },
 
   // ==================== AI Generation APIs ====================

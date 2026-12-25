@@ -1,16 +1,25 @@
 # Database Configuration
 
-ChineseFlow uses **Neon PostgreSQL** as the primary database for all environments.
+ChineseFlow uses **PostgreSQL**. Local dev connects directly to **Neon** (cloud). The
+mirror-hosted production deployment connects to a **local Postgres instead** (the
+`door-db` container mirror already runs for its other apps, with a dedicated
+`chineseflow` database/user), and falls back to Neon only if that local connection
+fails — see `db_manager.py`'s `get_db()` / `get_fallback_postgres_url()`.
 
 ## Database URL
 
-All environments (local, mirror, production) use the same Neon PostgreSQL database:
+Local dev and Render both use the same Neon PostgreSQL database:
 
 ```
 postgresql://user:password@host/dbname?sslmode=require&channel_binding=require
 ```
 
 The real connection string lives in a repo-root `.env` file (gitignored, never committed) — see `.env.example` for the format.
+
+The mirror deployment additionally needs `MIRROR_DATABASE_URL` in `.env`, pointing at
+the `chineseflow` database inside mirror's `door-db` Postgres container. `./deploy.sh`
+sets the mirror container's `DATABASE_URL` to this local URL and `NEON_DATABASE_URL`
+to the Neon URL above (fallback only, not used unless the local connection fails).
 
 ## Environments
 
@@ -41,11 +50,19 @@ Deployed automatically via `./deploy.sh`:
 ./deploy.sh
 ```
 
-The deployment script configures `DATABASE_URL` in docker-compose.yml.
+The deployment script sets `chineseflow-api`'s `DATABASE_URL` to `MIRROR_DATABASE_URL`
+(local `door-db` Postgres, same host as the container) and `NEON_DATABASE_URL` to
+`DATABASE_URL` (Neon, fallback only). The container joins mirror's existing
+`door-network` so it can reach `door-db` by container name. If the local connection
+fails (`psycopg2.OperationalError`), `get_db()` automatically retries against Neon.
 
 **Services:**
 - Frontend: http://mirror:8082
 - Backend: http://mirror:8090
+- Local DB: `door-db` container, database `chineseflow`, user `chineseflow_user`
+
+**Note:** local Postgres and Neon are not kept in sync automatically after the initial
+one-time data copy — this is a known gap, to be addressed separately.
 
 ### 3. Render (Cloud)
 
@@ -81,6 +98,16 @@ unset DATABASE_URL  # Remove PostgreSQL URL
 - **character_progress** - Learning progress tracking
 - **character_schedule** - Learning schedule
 - **user_character_progress** - Per-user progress
+- **articles**, **article_sentences** - reading practice content
+
+### Media (audio/images) — kept out of the database
+
+Uploaded/recorded media (mp3 recordings, uploaded pictures) is stored on disk under
+`backend/data/uploads/{audio,images}/` in its original format (see `backend/file_storage.py`),
+served at `/media/...` via a `StaticFiles` mount in `main.py`. **Never store these as
+database blobs** — a table should only ever reference the `/media/...` URL path, not
+the file bytes. This keeps Postgres rows small and lets files be served directly
+without round-tripping through the app or the DB.
 
 ### Migration from SQLite
 

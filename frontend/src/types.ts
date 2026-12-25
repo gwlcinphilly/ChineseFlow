@@ -13,9 +13,20 @@ export interface Sentence {
 }
 
 export interface Article {
+  id?: number;
   title: string;
   level: string;
   sentences: Sentence[];
+}
+
+export interface ArticleListItem {
+  id: number;
+  title: string;
+  level: string;
+  source?: string;
+  is_current: boolean;
+  created_at: string;
+  sentence_count: number;
 }
 
 export interface ProgressSession {
@@ -105,10 +116,17 @@ export interface LearningStats {
 
 // ==================== AI Types ====================
 
+export interface TTSConfig {
+  engine: 'browser' | 'edge-tts' | 'melotts';
+  edge_voice: string;
+  melotts_voice: string;
+}
+
 export interface AISettings {
-  provider: 'kimi' | 'openrouter' | 'openai' | 'siliconflow';
+  provider: 'minimax';
   apiKey: string;
   model: string;
+  tts?: TTSConfig;
 }
 
 export interface AIGeneratedContent {

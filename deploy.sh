@@ -20,6 +20,7 @@ FRONTEND_PORT="8082"
 # Container names
 BACKEND_CONTAINER="chineseflow-api"
 FRONTEND_CONTAINER="chineseflow-web"
+TTS_CONTAINER="chineseflow-tts"
 
 # Neon PostgreSQL URL - load from repo-root .env (not committed, see .env.example)
 if [ -z "$DATABASE_URL" ] && [ -f ".env" ]; then
@@ -28,6 +29,11 @@ fi
 
 if [ -z "$DATABASE_URL" ]; then
     echo "ERROR: DATABASE_URL is not set. Copy .env.example to .env and fill in your database URL, or export DATABASE_URL before running this script."
+    exit 1
+fi
+
+if [ -z "$MIRROR_DATABASE_URL" ]; then
+    echo "ERROR: MIRROR_DATABASE_URL is not set. It should point at the local door-db Postgres on mirror (see .env.example). DATABASE_URL (Neon) is kept as its fallback."
     exit 1
 fi
 
@@ -40,7 +46,7 @@ echo "Target: ${REMOTE_DIR}"
 echo ""
 echo "Backend: http://${REMOTE_HOST}:${BACKEND_PORT}"
 echo "Frontend: http://${REMOTE_HOST}:${FRONTEND_PORT}"
-echo "Database: Neon PostgreSQL"
+echo "Database: local door-db Postgres (Neon fallback)"
 echo ""
 
 # Colors for output
@@ -83,6 +89,7 @@ prepare_remote() {
     ssh ${REMOTE_USER}@${REMOTE_HOST} "
         mkdir -p ${REMOTE_DIR}/backend 2>/dev/null || sudo mkdir -p ${REMOTE_DIR}/backend
         mkdir -p ${REMOTE_DIR}/frontend/dist 2>/dev/null || sudo mkdir -p ${REMOTE_DIR}/frontend/dist
+        mkdir -p ${REMOTE_DIR}/tts-service/cache 2>/dev/null || sudo mkdir -p ${REMOTE_DIR}/tts-service/cache
         sudo chown ${REMOTE_USER}:${REMOTE_USER} ${REMOTE_DIR} 2>/dev/null || true
     "
 }
@@ -153,6 +160,22 @@ EOF
         backend/ ${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_DIR}/backend/
     
     log_info "Backend files synced successfully"
+}
+
+# ==================== TTS SERVICE DEPLOYMENT ====================
+
+# Sync the MeloTTS microservice to remote (kept as its own container/build so
+# its torch + model checkpoint dependency doesn't bloat chineseflow-api's image)
+sync_tts_service() {
+    log_step "Syncing tts-service files to remote..."
+
+    rsync -avz --delete \
+        --exclude='__pycache__' \
+        --exclude='*.pyc' \
+        --exclude='cache' \
+        tts-service/ ${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_DIR}/tts-service/
+
+    log_info "tts-service files synced successfully"
 }
 
 # ==================== FRONTEND DEPLOYMENT ====================
@@ -262,9 +285,13 @@ services:
     ports:
       - "${BACKEND_PORT}:8000"
     environment:
-      - DATABASE_URL=${DATABASE_URL}
+      # Primary: local door-db Postgres (same host, no network hop). Falls back to
+      # Neon (NEON_DATABASE_URL) if the primary connection fails - see db_manager.py.
+      - DATABASE_URL=${MIRROR_DATABASE_URL}
+      - NEON_DATABASE_URL=${DATABASE_URL}
       - CORS_ORIGINS=*
       - PYTHONUNBUFFERED=1
+      - MELOTTS_SERVICE_URL=http://${TTS_CONTAINER}:8000
     volumes:
       - ./backend/data:/app/data
     healthcheck:
@@ -273,6 +300,24 @@ services:
       timeout: 10s
       retries: 3
       start_period: 40s
+    networks:
+      - chineseflow-net
+      - door-network
+
+  tts:
+    build: ./tts-service
+    container_name: ${TTS_CONTAINER}
+    restart: unless-stopped
+    environment:
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./tts-service/cache:/app/cache
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
     networks:
       - chineseflow-net
 
@@ -290,6 +335,8 @@ services:
 networks:
   chineseflow-net:
     driver: bridge
+  door-network:
+    external: true
 COMPOSE"
 }
 
@@ -303,8 +350,8 @@ deploy() {
         
         echo 'Stopping existing containers...'
         docker-compose down 2>/dev/null || true
-        docker stop ${BACKEND_CONTAINER} ${FRONTEND_CONTAINER} 2>/dev/null || true
-        docker rm ${BACKEND_CONTAINER} ${FRONTEND_CONTAINER} 2>/dev/null || true
+        docker stop ${BACKEND_CONTAINER} ${FRONTEND_CONTAINER} ${TTS_CONTAINER} 2>/dev/null || true
+        docker rm ${BACKEND_CONTAINER} ${FRONTEND_CONTAINER} ${TTS_CONTAINER} 2>/dev/null || true
         
         echo 'Building Docker images...'
         docker-compose build --no-cache
@@ -369,7 +416,10 @@ main() {
     # Backend
     create_backend_dockerfile
     sync_backend
-    
+
+    # TTS service (MeloTTS)
+    sync_tts_service
+
     # Frontend
     build_frontend
     create_nginx_config
@@ -392,6 +442,7 @@ main() {
     log_info "Commands:"
     log_info "  Logs backend:  ssh ${REMOTE_USER}@${REMOTE_HOST} 'docker logs -f ${BACKEND_CONTAINER}'"
     log_info "  Logs frontend: ssh ${REMOTE_USER}@${REMOTE_HOST} 'docker logs -f ${FRONTEND_CONTAINER}'"
+    log_info "  Logs TTS:      ssh ${REMOTE_USER}@${REMOTE_HOST} 'docker logs -f ${TTS_CONTAINER}'"
     log_info "  Stop all:      ssh ${REMOTE_USER}@${REMOTE_HOST} 'cd ${REMOTE_DIR} && docker-compose down'"
 }
 
@@ -405,6 +456,9 @@ case "${1:-}" in
         ;;
     logs-web)
         ssh ${REMOTE_USER}@${REMOTE_HOST} "docker logs -f ${FRONTEND_CONTAINER}"
+        ;;
+    logs-tts)
+        ssh ${REMOTE_USER}@${REMOTE_HOST} "docker logs -f ${TTS_CONTAINER}"
         ;;
     stop)
         log_warn "Stopping containers..."
